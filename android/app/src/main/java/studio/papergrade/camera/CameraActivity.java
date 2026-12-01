@@ -35,7 +35,8 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     private FrameLayout host,finderStage,overlay;
     private FinderSurface finder;
     private StudioUi.Shutter shutter;
-    private TextView cameraStatus;
+    private TextView cameraStatus,evValue;
+    private LinearLayout evGroup;private Button evMinus,evPlus;
     private Button contactButton,settingsButton;
     private final Button[] cameraPapers=new Button[4];
     private ExposureStore store;private PrintPublisher publisher;private CameraRig rig;
@@ -59,7 +60,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     private Uri exported;
     private AtomicBoolean cancelExport;
     private CharSequence printMessage="";
-    private boolean readFailed;
+    private boolean readFailed;private Recipe stripRecipe;private String stripId;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -122,7 +123,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     private void startPage(int which,boolean light) {
         viewEpoch++;if(adapter!=null){adapter.active=false;adapter=null;}
         cancelProof();rig.stop();screen=which;host.removeAllViews();
-        if(which!=PRINT){shot=null;plate=null;plateId=null;proofed=null;exported=null;printMessage="";}
+        if(which!=PRINT){stripRecipe=null;stripId=null;shot=null;plate=null;plateId=null;proofed=null;exported=null;printMessage="";}
         page=ui.col();page.setBackgroundColor(light?PAPER:INK);
         host.addView(page,new FrameLayout.LayoutParams(MATCH,MATCH));
     }
@@ -136,7 +137,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     }
     private void camera() {
         startPage(CAMERA,false);
-        ui.titleBar(page,"01 / 相机",null,null,false);
+        ui.titleBar(page,"相机",null,null,false);
         boolean horizontal=wide();
         LinearLayout body=new LinearLayout(this);
         body.setOrientation(horizontal?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
@@ -150,7 +151,12 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         body.addView(sc,horizontal?ui.p(Math.max(220,Math.min(315,getResources().getConfiguration().screenWidthDp*42/100)),MATCH):ui.p(MATCH,WRAP));
         LinearLayout controls=ui.col();ui.pad(controls,12,5);sc.addView(controls);
         cameraStatus=ui.mono("纸阶  /  黑白取景",12,SOFT);cameraStatus.setGravity(Gravity.CENTER);
-        cameraStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);controls.addView(cameraStatus);
+        cameraStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        LinearLayout meter=ui.line();meter.addView(cameraStatus,ui.flex());
+        evGroup=ui.line();evMinus=ui.btn("−",false,()->shift(-1));evPlus=ui.btn("+",false,()->shift(1));
+        evValue=ui.mono("EV 0",12,PAPER);evValue.setGravity(Gravity.CENTER);ui.pad(evValue,4,0);
+        evGroup.addView(evMinus,ui.p(48,WRAP));evGroup.addView(evValue,ui.p(WRAP,WRAP));evGroup.addView(evPlus,ui.p(48,WRAP));
+        meter.addView(evGroup,ui.p(WRAP,WRAP));controls.addView(meter);
         HorizontalScrollView hs=new HorizontalScrollView(this);hs.setHorizontalScrollBarEnabled(false);hs.setFillViewport(true);
         LinearLayout papers=ui.line();papers.setGravity(Gravity.CENTER);hs.addView(papers);controls.addView(hs);
         for(int i=0;i<4;i++) {
@@ -211,10 +217,27 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     private void updateCameraControls() {
         if(shutter==null)return;
         ui.enabled(shutter,rig.ready() && !capturing && resumed);ui.enabled(settingsButton,!capturing);ui.enabled(contactButton,!capturing);
+        CameraRig.Bias bias=rig.bias();
+        evGroup.setVisibility(bias==null?View.GONE:View.VISIBLE);
+        if(bias!=null){
+            if(!rig.changingExposure())evValue.setText("EV "+bias.value());
+            else evValue.setText("EV …");
+            evMinus.setContentDescription("降低曝光补偿，目前 "+evValue.getText());evPlus.setContentDescription("提高曝光补偿，目前 "+evValue.getText());
+            boolean enabled=!capturing && resumed && rig.ready();
+            ui.enabled(evMinus,enabled && bias.index>bias.low);ui.enabled(evPlus,enabled && bias.index<bias.high);
+        }
         for(int i=0;i<4;i++){
             Button b=cameraPapers[i];ui.style(b,i==live.paper,false);ui.enabled(b,!capturing);
             b.setContentDescription("相纸 "+Recipe.PAPERS[i]+(i==live.paper?"，已选":"")+"。"+Recipe.PAPER_NOTES[i]);
         }
+    }
+    private void shift(int direction){
+        if(!capturing && rig.ready()){rig.shift(direction);updateCameraControls();}
+    }
+    @Override public void exposureResult(boolean ok){
+        if(!alive() || screen!=CAMERA)return;
+        if(!ok){cameraStatus.setText("未能调整，已恢复之前的曝光。");stickyUntil=SystemClock.elapsedRealtime()+2000;}
+        updateCameraControls();
     }
     private void cameraOptions(){
         if(capturing)return;
@@ -262,7 +285,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     }
     private void sheet() {
         startPage(SHEET,true);
-        ui.titleBar(page,"02 / 印样","相机",this::back,true);
+        ui.titleBar(page,"底片","相机",this::back,true);
         LinearLayout mast=ui.col();ui.pad(mast,17,9);
         TextView title=ui.text("接触印样",29,INK);mast.addView(title);
         TextView count=ui.mono("本机底片  /  正在读取",13,SUB);mast.addView(count);page.addView(mast);
@@ -311,7 +334,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     }
     private void print() {
         startPage(PRINT,true);
-        ui.titleBar(page,"03 / 印放","印样",this::back,true);
+        ui.titleBar(page,"印放台","印样",this::back,true);
         boolean horizontal=wide();
         LinearLayout body=new LinearLayout(this);body.setOrientation(horizontal?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
         page.addView(body,ui.weight(false));
@@ -359,7 +382,10 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         cancelProof();final int epoch=proofEpoch,view=viewEpoch;final ExposureStore.Shot s=shot;final Recipe r=lab;
         proofed=null;readFailed=false;
         // Do not show stale paper/filters over a new label. Never insert a color placeholder.
-        image.setImageDrawable(null);for(ImageView iv:stripImages)iv.setImageDrawable(null);
+        image.setImageDrawable(null);
+        boolean newStrips=stripImages[0].getDrawable()==null || stripRecipe==null || !s.id.equals(stripId)
+                || r.filter!=stripRecipe.filter || r.grain!=stripRecipe.grain || r.seed!=stripRecipe.seed;
+        if(newStrips)for(ImageView iv:stripImages)iv.setImageDrawable(null);
         refreshPrint();
         proofJob=proofs.submit(()->{
             Darkroom.Cancel stop=()->proofEpoch!=epoch;
@@ -372,12 +398,18 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
                     plate=p;plateId=s.id;
                 }
                 results.add(p.paint(1280,r,stop));
-                for(int n=0;n<4;n++)results.add(p.paint(170,r.change(0,n),stop));
+                if(newStrips){
+                    Darkroom.Plate strip=p.downsampleForStrips(170,stop);
+                    for(int n=0;n<4;n++)results.add(strip.paint(170,r.change(0,n),stop));
+                }
                 Darkroom.check(stop);final Darkroom.Plate info=p;
                 main.post(()->{
                     if(!on(view,PRINT) || proofEpoch!=epoch){for(Bitmap b:results)b.recycle();return;}
                     image.setImageBitmap(results.get(0));
-                    for(int n=0;n<4;n++)stripImages[n].setImageBitmap(results.get(n+1));
+                    if(newStrips){
+                        for(int n=0;n<4;n++)stripImages[n].setImageBitmap(results.get(n+1));
+                        stripId=s.id;stripRecipe=r;
+                    }
                     printMeta.setText(ui.date(s.time)+"   /   "+info.full.w+" × "+info.full.h);
                     proofed=r;refreshPrint();
                 });posted=true;

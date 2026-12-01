@@ -1,0 +1,42 @@
+# 纸阶 · Android
+
+原生 Java / CameraX，相机、接触印样、印放台三个界面。Android 10 (API 29) 起。没有账号、网络权限、定位权限、麦克风权限、存储读取权限或分析服务。只有打开取景器才需要相机权限。未导出的底片保存在应用的私有、不参与备份的文件夹内。**卸载或清除应用数据会移除底片；系统相册里已经保存的成片不受影响。**
+
+## 构建
+
+打开此 `android/` 目录（不是仓库根目录）。使用 JDK 17、Android SDK Platform 35 和 Build Tools 34.0.0。Gradle Wrapper 8.9 已包含小型启动器；第一次构建需要联网下载工具和 Maven 依赖，拍摄和印放不需要互联网。没有发布签名密钥或市场配置。开发 APK 用构建机的普通 debug 签名，与正式发布签名不同。
+
+```sh
+./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+# 有 Android 10+ 测试设备、USB 调试授权、adb 时：
+./gradlew :app:connectedDebugAndroidTest
+# 在 Android Studio 点 Run；或只对已授权的测试机安装：
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Windows 使用 `gradlew.bat`。测试包括：8 种 EXIF 排列及旋转后的分区读取、PNG 解码与 CRC、真实 Android JPEG/PNG/EXIF 编解码、发布与取消、删除本地底片不动成片，以及从实际启动界面进出印样。仪器测试只制作合成测试图（含测试 GPS 的私有 JPEG 用来验证清理），短暂写入属于测试的系统相册行，再自行清除；不代替实拍。
+
+固定版本来源：[CameraX 1.4.2](https://developer.android.com/jetpack/androidx/releases/camera#1.4.2)、[Activity 1.9.3](https://developer.android.com/jetpack/androidx/releases/activity#1.9.3)、[AGP 8.7.3 与 JDK / Gradle 兼容表](https://developer.android.com/build/releases/agp-8-7-0-release-notes)、[Gradle 发布校验和](https://gradle.org/release-checksums/)。POSIX / Windows 启动脚本及 Wrapper JAR 来自 [Gradle v8.9.0](https://github.com/gradle/gradle/tree/v8.9.0)，Apache-2.0。JAR SHA-256：`498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17`；下载的 Gradle 二进制也固定了 SHA-256。
+
+## 拍摄与印放
+
+- 首拍默认为银盐 / 全色 / 无颗粒。圆形快门直接拍摄 CameraX 的质量优先 JPEG，不拿预览凑数。取景器只有真实计算后的黑白帧；尚未准备好、设备不允许或黑白分析中断时不会退回彩色。默认后镜头，无后镜头时可用前镜头（已标非镜像）。
+- 可直接切换四种相纸；「配方」切换色滤或颗粒。点按取景画面会将坐标透过实际的裁切、旋转和留边映射到对焦与测光点；是否支持由镜头报告。可用镜头另有真正的硬件 EV 加减，每步与器材一致，范围同时受设备与 ±1 EV 限制。相机确认补偿成功并给出新黑白画面以后才允许拍摄。重新打开镜头后以相机的当前曝光值为准。
+- 在「底片」打开一张，四张可点击的小试条都来自这张私有初拍。相纸改变明暗，滤镜改变各色物体之间的相对明度，颗粒有稳定的底片种子。印放会记住此片的最后配方，永不改写 JPEG。
+- 「保存成片」按底片方向输出**原像素尺寸的单通道 8 位无损 PNG**，到 `Pictures/Papergrade/`，不复制相机元数据或 GPS。系统相册确认发布后才报告成功。PNG 往往比 JPEG 更大；旋转过的大底片可能花数秒或更久。保存时按返回可取消，不会丢掉底片。重复保存会新建成片。
+- 同一 CameraX [ViewPort/UseCaseGroup](https://developer.android.com/media/camera/camerax/configuration#crop-rect) 对齐取景和拍摄的传感器区域；画面只等比缩放、留边，不为填满控件裁切。预览低分辨率、厂商拍照处理与显示缩放导致它不是最终像素的逐点预言。只在当前界面使用摄像头。[旋转与 EXIF](https://developer.android.com/media/camera/camerax/orientation-rotation) 分别处理显示方向及按快门时的实际持机方向。
+
+## 内部约束
+
+- 流程使用单线程拍摄文件队列、独立串行取景、印放预览、发布工作线程。CameraX 丢旧帧；每次会话、配方和曝光生效均有新旧检查。纸面用仓库共用规格生成的 `PapergradeFilm`，不是只取亮度通道。
+- 私有负片在同一卷中以目录重命名发布。先写配方、JPEG 和完成标记；重启恢复已完成的底片、清理未拍完的临时项。没有易丢失的单一图库索引；原片与缩图分开。删除前再次确认。
+- 小图按解码采样率封顶；同一小色板计算大预览和四档试条。成片优先使用一个满足保守堆预算的解码缓存，大文件转为区域解码 + 像素分带 + PNG 流。无第二张全尺寸 ARGB 输出。MediaStore 的待发布行不会在写入期间公开，失败或取消会移除；重新启动只清理本应用已记录且仍未发布的行。[Android 共享媒体规范](https://developer.android.com/training/data-storage/shared/media)
+- 默认没有示例照片。界面支持系统大字、TalkBack 标签、横屏双栏、滚动控件、安全区域与返回键。无设备时仍可使用已有图库。
+
+## 真机验收（尚不能由静态检查代替）
+
+1. 在后摄及仅前摄 / 模拟器分别验证相机权限允许、拒绝、不再询问、去设置后返回、系统相机总开关、其他程序占用。未获授权时仍能开接触印样。
+2. 拍摄非对称图卡与彩色对象，检查横竖、倒置、方向锁、左右、四周构图及对焦点。改变纸 / 色滤 / EV 后立刻连按快门；按钮只在等待完成后可点，无错配/彩色闪现。
+3. 连拍、离开、锁屏、回前台、强制停止后冷启；逐张打开真实缩图，改配方再重开，原片不变。试条全部是同一张底片。检查不同镜头下测光、实际清晰度及中低端手机的取景帧率、功耗与发热。
+4. 导出最大尺寸竖拍与横拍；读取 PNG 的 IHDR 色型 0、相应旋转后的像素尺寸、无 GPS。中途取消、空间不足、重复导出及移除底片分别检查。设备相册中只有成功完成的公开成片。
+5. 用 TalkBack 及 200% 字号走过权限、快门、印样、试条、成片和删除确认。小屏 / 分屏应可滚动到所有按钮。无已验证实体设备记录前不声称发行就绪。

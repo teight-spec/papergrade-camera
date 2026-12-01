@@ -52,6 +52,7 @@ actor NegativeArchive {
     static let shared = NegativeArchive()
     private let fm = FileManager.default
     private let rootOverride: URL?
+    private var activePrints = [String:URL]()
     init(root: URL? = nil) { self.rootOverride = root }
 
     private func root() throws -> URL {
@@ -106,7 +107,7 @@ actor NegativeArchive {
     // directory is committed; only hidden staging/trash folders with a valid UUID are reaped.
     func cleanStaging() throws {
         if let cache = try? printCache(), let prints = try? fm.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil) {
-            for file in prints where file.pathExtension == "png" && UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil {
+            for file in prints where activePrints[file.lastPathComponent] == nil && file.pathExtension == "png" && UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil {
                 try? fm.removeItem(at: file)
             }
         }
@@ -194,8 +195,12 @@ actor NegativeArchive {
         let image = try Darkroom.render(at: negativeURL(directory), recipe: recipe, seed: card.seed, maximumSide: Darkroom.maxSide)
         try Task.checkCancellation()
         let url = try printCache().appendingPathComponent("\(UUID().uuidString).png")
-        do { try Darkroom.write(image, to: url, png: true); try Task.checkCancellation(); return url }
+        do { try Darkroom.write(image, to: url, png: true); try Task.checkCancellation(); activePrints[url.lastPathComponent] = url; return url }
         catch { try? fm.removeItem(at: url); throw error }
+    }
+    func releasePrint(_ file: URL) {
+        guard let originalURL = activePrints.removeValue(forKey: file.lastPathComponent) else { return }
+        try? fm.removeItem(at: originalURL)
     }
     func delete(_ id: UUID) throws {
         let directory = try folder(id), base = try root()

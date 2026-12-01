@@ -11,7 +11,17 @@ struct StudioNotice: Identifiable {
 
 @main
 struct PapergradeApp: App {
-    var body: some Scene { WindowGroup { Studio() } }
+    var body: some Scene {
+        WindowGroup {
+            #if DEBUG
+            // Native integration tests create private temporary archives and do not ask for camera access.
+            if ProcessInfo.processInfo.environment["PAPERGRADE_UNIT_TEST_HOST"] == "1" { Color.clear }
+            else { Studio() }
+            #else
+            Studio()
+            #endif
+        }
+    }
 }
 
 struct Studio: View {

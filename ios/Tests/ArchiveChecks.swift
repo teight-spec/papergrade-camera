@@ -74,7 +74,8 @@ private func runArchiveChecks() async throws {
     let metadataOut = try metadata(old)
     let outEXIF = metadataOut[kCGImagePropertyExifDictionary] as? [CFString:Any]
     try expect(metadataOut[kCGImagePropertyGPSDictionary] == nil && outEXIF?[kCGImagePropertyExifUserComment] == nil, "source GPS or EXIF comment leaked: \(metadataOut)")
-    try expect(try metadata(original)[kCGImagePropertyExifDictionary] as? [CFString:Any] != nil, "invalid comment fixture")
+    let sourceEXIF = try metadata(original)[kCGImagePropertyExifDictionary] as? [CFString:Any]
+    try expect(sourceEXIF?[kCGImagePropertyExifUserComment] as? String == "PRIVATE TEST NEGATIVE", "invalid EXIF comment fixture")
     try expect((metadataOut[kCGImagePropertyOrientation] as? Int ?? 1) == 1, "orientation should be baked once")
     let pix = try rgbBytes(positive), std = PapergradeFilm(paper: 0, filter: 0, grain: 0, seed: s)
     let cw = [(10,35,240), (240,15,15), (240,225,25), (15,235,35)] // TL, TR, BL, BR after 90° clockwise
@@ -83,7 +84,7 @@ private func runArchiveChecks() async throws {
         let want = std.gray(UInt8(c.0), UInt8(c.1), UInt8(c.2), x: x,y: y)
         try expect(abs(Int(want) - Int(pix[4*(y*64+x)])) <= 3, "wrong oriented quadrant \(i)")
     }
-    print("PASS  JPEG capture and oriented crop-free PNG; GPS/EXIF absent, original unchanged")
+    print("PASS  JPEG capture and oriented crop-free PNG; no source GPS/EXIF comment, original unchanged")
 
     let edited = Recipe(paper: 2, filter: 2, grain: 2)
     let testStrip = try await archive.testStrip(n.id, filter: edited.filter, grain: edited.grain)
@@ -126,6 +127,8 @@ private func runArchiveChecks() async throws {
     let unrecognized = base.appendingPathComponent(".stage-not-ours")
     try Data([0]).write(to: unrecognized)
     try await archive.cleanStaging()
+    try expect(fm.fileExists(atPath: second.path), "active export was removed before Photos could commit it")
+    try await NegativeArchive(root: base).cleanStaging() // New process: the output is no longer in flight.
     try expect(!fm.fileExists(atPath: stale.path) && fm.fileExists(atPath: unrecognized.path), "staged cleanup boundary broken")
     try expect(!fm.fileExists(atPath: second.path), "abandoned private export not removed")
     let scan = try await archive.inventory()

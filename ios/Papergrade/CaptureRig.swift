@@ -65,6 +65,13 @@ private struct PendingShot {
 final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate {
     @Published private(set) var mode: CameraMode = .off
     @Published private(set) var hasMatchingFrame = false
+    @Published private(set) var differentFrameRatio = false
+    private var stillAspect: Double?
+    @Published private(set) var evValues = [Float]()
+    @Published private(set) var exposureBias: Float = 0
+    @Published private(set) var applyingBias = false
+    @Published private(set) var canCenter = false
+    @Published private(set) var meterNote: String?
     let feed = FinderFeed()
 
     private let session = AVCaptureSession()
@@ -80,6 +87,82 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
     private var lastPTS: Double = -.infinity
     private var selectedOrientation: AVCaptureVideoOrientation = .portrait
     private var presenting = false
+    private var biasTicket: UUID?
+    private var device: AVCaptureDevice? { (session.inputs.first as? AVCaptureDeviceInput)?.device }
+    private func clearMeterCommand() {
+        biasTicket = nil
+        DispatchQueue.main.async { self.applyingBias = false }
+    }
+    private func offerMeter(_ d: AVCaptureDevice) {
+        let controls: [Float] = [-1, -0.5, 0, 0.5, 1]
+        let rangeWorks = d.isExposureModeSupported(.continuousAutoExposure) && d.minExposureTargetBias.isFinite &&
+                         d.maxExposureTargetBias.isFinite && d.minExposureTargetBias < d.maxExposureTargetBias
+        let stops: [Float] = rangeWorks ? Array(Set(controls.map { min(max($0, d.minExposureTargetBias), d.maxExposureTargetBias) })).sorted() : []
+        let dimensions = photos?.maxPhotoDimensions
+        let aspect = dimensions.flatMap { d -> Double? in
+            let major = max(d.height, d.width), minor = min(d.height, d.width)
+            return minor > 0 ? Double(major)/Double(minor) : nil
+        }
+        let bias = d.exposureTargetBias
+        let centerFocus = d.isFocusPointOfInterestSupported && d.isFocusModeSupported(.continuousAutoFocus)
+        let centerAE = d.isExposurePointOfInterestSupported && d.isExposureModeSupported(.continuousAutoExposure)
+        DispatchQueue.main.async {
+            self.stillAspect = aspect
+            self.evValues = stops.count > 1 ? stops : []; self.exposureBias = bias
+            self.canCenter = centerFocus || centerAE
+        }
+    }
+    // Values are read from the current sensor. No image-space exposure compensation.
+    func setBias(_ requested: Float) {
+        guard mode == .ready, !applyingBias, requested.isFinite, evValues.contains(requested) else { return }
+        applyingBias = true; meterNote = nil
+        sessionQ.async {
+            guard self.wanted, self.session.isRunning, self.pending == nil, self.biasTicket == nil, let d = self.device,
+                  d.isExposureModeSupported(.continuousAutoExposure) else { self.clearMeterCommand(); return }
+            let bounded = min(max(requested, d.minExposureTargetBias), d.maxExposureTargetBias)
+            let ticket = UUID(); self.biasTicket = ticket
+            do {
+                try d.lockForConfiguration(); defer { d.unlockForConfiguration() }
+                if d.exposureMode != .continuousAutoExposure { d.exposureMode = .continuousAutoExposure }
+                d.setExposureTargetBias(bounded) { [weak self] _ in
+                    guard let self else { return }
+                    self.sessionQ.async {
+                        guard self.biasTicket == ticket else { return }
+                        self.biasTicket = nil; self.gate.invalidate()
+                        let confirmed = d.exposureTargetBias
+                        DispatchQueue.main.async { self.clearFinder(); self.exposureBias = confirmed; self.applyingBias = false }
+                    }
+                }
+            } catch {
+                self.clearMeterCommand()
+                DispatchQueue.main.async { self.meterNote = "相机未接受曝光调整，请重试。" }
+                return
+            }
+            self.sessionQ.asyncAfter(deadline: .now() + 4) {
+                guard self.biasTicket == ticket else { return }
+                self.clearMeterCommand(); self.offerMeter(d)
+                DispatchQueue.main.async { self.meterNote = "未收到曝光稳定信号。请检查画面后重试。" }
+            }
+        }
+    }
+    func centerMeter() {
+        guard mode == .ready, canCenter, !applyingBias else { return }
+        sessionQ.async {
+            guard self.wanted, self.session.isRunning, self.pending == nil, self.biasTicket == nil, let d = self.device else { return }
+            do {
+                try d.lockForConfiguration(); defer { d.unlockForConfiguration() }
+                let center = CGPoint(x: 0.5, y: 0.5)
+                let focus = d.isFocusPointOfInterestSupported && d.isFocusModeSupported(.continuousAutoFocus)
+                let light = d.isExposurePointOfInterestSupported && d.isExposureModeSupported(.continuousAutoExposure)
+                if focus { d.focusPointOfInterest = center; d.focusMode = .continuousAutoFocus }
+                if light { d.exposurePointOfInterest = center; d.exposureMode = .continuousAutoExposure }
+                let note = focus && light ? "已请求中央连续对焦与测光。" : focus ? "已请求中央连续对焦。" : "已请求中央连续测光。"
+                DispatchQueue.main.async { self.meterNote = note }
+            } catch {
+                DispatchQueue.main.async { self.meterNote = "相机未接受中央测光或对焦请求。" }
+            }
+        }
+    }
 
     override init() {
         super.init()
@@ -126,6 +209,7 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
         gate.update(open: shouldRun); clearFinder()
         sessionQ.async {
             self.wanted = shouldRun
+            if !shouldRun || force { self.clearMeterCommand() }
             if shouldRun {
                 if force && self.pending == nil {
                     if self.session.isRunning { self.session.stopRunning() }
@@ -161,12 +245,16 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
         @unknown default: phase(.restricted); return
         }
         guard !session.isInterrupted else { phase(.interrupted); return }
-        if session.isRunning, photos != nil { phase(pending == nil ? .ready : .shooting); return }
+        if session.isRunning, photos != nil {
+            if let device { offerMeter(device) }
+            phase(pending == nil ? .ready : .shooting); return
+        }
         phase(.opening)
         do {
             if photos == nil { try configure() }
             applyOrientation()
             session.startRunning()
+            if let device { offerMeter(device) }
             if session.isInterrupted { phase(.interrupted) }
             else { phase(session.isRunning ? .ready : .failed("相机未能启动。请关闭其他使用相机的应用后重试。")) }
         } catch SetupError.noBackCamera { phase(.noCamera) }
@@ -216,12 +304,14 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
     }
     private func handle(_ notice: Notification) {
         if notice.name == AVCaptureSession.wasInterruptedNotification {
+            clearMeterCommand()
             gate.invalidate(); DispatchQueue.main.async { self.clearFinder() }
             finishShot(.failure(StudioError.interrupted))
             if wanted { phase(.interrupted) }
         } else if notice.name == AVCaptureSession.interruptionEndedNotification {
             if wanted { ensureRunning() }
         } else if notice.name == AVCaptureSession.runtimeErrorNotification {
+            clearMeterCommand()
             finishShot(.failure(StudioError.interrupted))
             if session.isRunning { session.stopRunning() }
             video?.setSampleBufferDelegate(nil, queue: nil); video = nil; photos = nil
@@ -231,13 +321,13 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
 
     func expose(_ complete: @escaping (Result<ExposedImage,Error>) -> Void) {
         let look = gate.get()
-        guard presenting, mode == .ready, look.open, feed.revision == look.revision else {
+        guard presenting, mode == .ready, !applyingBias, look.open, feed.revision == look.revision else {
             complete(.failure(StudioError.shot)); return
         }
         mode = .shooting
         sessionQ.async {
             guard self.wanted, self.session.isRunning, !self.session.isInterrupted, self.pending == nil,
-                  self.gate.get().revision == look.revision, let output = self.photos,
+                  self.biasTicket == nil, self.gate.get().revision == look.revision, let output = self.photos,
                   output.availablePhotoCodecTypes.contains(.jpeg) else {
                 DispatchQueue.main.async { complete(.failure(StudioError.shot)) }
                 if self.wanted { self.ensureRunning() }; return
@@ -286,6 +376,9 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
         let look = gate.get()
         guard look.open, connection.videoOrientation == look.orientation,
               let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
+        let w = CVPixelBufferGetWidth(pixels), h = CVPixelBufferGetHeight(pixels)
+        let portrait = look.orientation == .portrait || look.orientation == .portraitUpsideDown
+        guard w == h || (h > w) == portrait else { return } // A buffered frame from the previous rotation.
         autoreleasepool {
             let src = CIImage(cvPixelBuffer: pixels)
             let k = min(1, 576 / max(src.extent.width, src.extent.height))
@@ -300,6 +393,9 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
                     let current = self.gate.get()
                     guard current.open, current.revision == frame.revision else { return }
                     self.feed.revision = frame.revision; self.feed.image = frame.image
+                    let ratio = Double(max(frame.image.width, frame.image.height)) / Double(min(frame.image.width, frame.image.height))
+                    let differs = self.stillAspect.map { abs($0-ratio) > 0.025 } ?? false
+                    if self.differentFrameRatio != differs { self.differentFrameRatio = differs }
                     if !self.hasMatchingFrame { self.hasMatchingFrame = true }
                 }
             }

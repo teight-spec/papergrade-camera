@@ -44,7 +44,7 @@ struct PrintRoom: View {
                     Masthead(title: "冲印台", light: true)
                     proof.frame(height: min(max(g.size.height * 0.39, 190), 520))
                     HStack {
-                        Text("03 / DARKROOM").tracking(1)
+                        Text("原底片")
                         Spacer()
                         Text("\(String(negative.sourceWidth)) × \(String(negative.sourceHeight))").monospacedDigit()
                             .accessibilityLabel("原底片，\(negative.sourceWidth) 乘 \(negative.sourceHeight) 像素")
@@ -63,7 +63,7 @@ struct PrintRoom: View {
                         .disabled(locked)
                     ChoiceRail(title: "颗粒", values: Recipe.grains, selection: recipe.grain, light: true) { recipe.grain = $0 }
                         .disabled(locked)
-                    Text("滤镜改变景物之间的明暗；相纸决定灰阶。预览按屏幕缩小，放大印相可见完整颗粒。")
+                    Text("预览按屏幕缩小；完整颗粒以保存的印相为准。")
                         .font(.caption).foregroundStyle(Ink.graphite)
                     if rememberFailed {
                         Button("不保存配方，返回印样") { close(kept) }.font(.subheadline).frame(minHeight: 44)
@@ -185,7 +185,7 @@ struct PrintRoom: View {
                 kept = try await NegativeArchive.shared.remember(negative.id, recipe: selected)
                 try Task.checkCancellation()
                 let url = try await NegativeArchive.shared.makePrint(negative.id, recipe: selected)
-                defer { try? FileManager.default.removeItem(at: url) }
+                defer { Task { await NegativeArchive.shared.releasePrint(url) } }
                 try Task.checkCancellation()
                 savePhase = .committing
                 try await PhotosWriter.commit(file: url, number: negative.number)

@@ -20,9 +20,8 @@ struct ContactSheet: View {
                 }.font(.subheadline.weight(.medium))
                 Masthead(title: "接触印样", light: true)
                 HStack {
-                    Text("02 / CONTACT SHEET").tracking(1)
+                    Text("本机 · \(items.count) 张底片").monospacedDigit()
                     Spacer()
-                    Text("\(items.count) 张底片").monospacedDigit()
                 }.font(.caption).foregroundStyle(Ink.graphite)
                 Rectangle().fill(Ink.graphite).frame(height: 1)
                 if let loadError {
@@ -34,8 +33,8 @@ struct ContactSheet: View {
                 else if items.isEmpty && loadError == nil {
                     VStack(alignment: .leading, spacing: 15) {
                         Image(systemName: "square.grid.2x2").font(.largeTitle).foregroundStyle(Ink.graphite).accessibilityHidden(true)
-                        Text("第一格，留给你。").font(.system(.title, design: .serif))
-                        Text("在照相机里曝光一次，底片就会留在这里。只有手动保存的黑白印相才会进入系统「照片」。").font(.body).foregroundStyle(Ink.graphite)
+                        Text("还没有底片").font(.system(.title, design: .serif))
+                        Text("拍摄后，可在这里打开底片、重新冲印。").font(.body).foregroundStyle(Ink.graphite)
                         Button(action: back) { PaperAction(symbol: "camera", text: "回到照相机") }.buttonStyle(.plain)
                     }.padding(.vertical, 25)
                 } else {
@@ -47,7 +46,7 @@ struct ContactSheet: View {
                         }
                     }
                 }
-                Text("底片仅存于本机 · 删除前请先保存需要的印相").font(.caption).foregroundStyle(Ink.graphite).padding(.vertical, 7)
+                if !items.isEmpty { Text("删除底片前，请先保存需要的印相。").font(.caption).foregroundStyle(Ink.graphite).padding(.vertical, 7) }
             }.padding(.horizontal, 20).padding(.bottom, 22).frame(maxWidth: 900).frame(maxWidth: .infinity)
         }.foregroundStyle(Ink.black)
             .alert("删除这张本机底片？", isPresented: Binding(get: { candidate != nil }, set: { if !$0 { candidate = nil } }), presenting: candidate) { n in

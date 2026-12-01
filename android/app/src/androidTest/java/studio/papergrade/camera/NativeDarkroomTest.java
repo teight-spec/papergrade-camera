@@ -37,7 +37,12 @@ public final class NativeDarkroomTest {
         original.recycle();
         ExifInterface exif=new ExifInterface(jpeg.getAbsolutePath());
         exif.setAttribute(ExifInterface.TAG_ORIENTATION,Integer.toString(orientation));
-        exif.setLatLong(35.681,139.767);exif.saveAttributes();
+        exif.setAttribute(ExifInterface.TAG_GPS_LATITUDE,"35/1,40/1,51/1");
+        exif.setAttribute(ExifInterface.TAG_GPS_LATITUDE_REF,"N");
+        exif.setAttribute(ExifInterface.TAG_GPS_LONGITUDE,"139/1,46/1,1/1");
+        exif.setAttribute(ExifInterface.TAG_GPS_LONGITUDE_REF,"E");
+        exif.saveAttributes();
+        assertNotNull(new ExifInterface(jpeg.getAbsolutePath()).getAttribute(ExifInterface.TAG_GPS_LATITUDE));
     }
     private static byte[] digest(File f) throws Exception {
         MessageDigest sha=MessageDigest.getInstance("SHA-256");

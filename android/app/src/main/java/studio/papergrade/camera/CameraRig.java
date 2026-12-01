@@ -29,6 +29,7 @@ final class CameraRig {
     interface Events {
         void applied(boolean front);
         void trouble(String message);
+        void exposureResult(boolean restoredOrApplied);
         void shutterResult(ExposureStore.Shot shot,String error);
     }
     private final ComponentActivity activity;
@@ -48,6 +49,8 @@ final class CameraRig {
     private volatile Recipe recipe;
     private volatile long generation;
     private Recipe shown;
+    private boolean biasBusy;
+    private volatile long exposureEpoch;
     private volatile long lastDrawn;
     private int shutterRotation;
     private boolean front;
@@ -107,17 +110,17 @@ final class CameraRig {
                 ViewPort port=new ViewPort.Builder(wide?new Rational(4,3):new Rational(3,4),rotation)
                         .setScaleType(ViewPort.FILL_CENTER).build();
                 UseCaseGroup group=new UseCaseGroup.Builder().setViewPort(port).addUseCase(analysis).addUseCase(capture).build();
-                final long[] last={0};final Recipe[] delivered={null};final boolean[] failed={false};
+                final long[] last={0};final Recipe[] delivered={null};final long[] seenExposure={-1};final boolean[] failed={false};
                 analysis.setAnalyzer(analyzer,img->{
                     try {
                         long now=SystemClock.elapsedRealtimeNanos();
                         if(token!=generation || failed[0] || now-last[0]<40_000_000L) return;
-                        last[0]=now;Recipe r=recipe;
+                        last[0]=now;Recipe r=recipe;long ev=exposureEpoch;
                         if(surface.drawFrame(img,r,token)) {
                             lastDrawn=SystemClock.elapsedRealtime();
-                            if(delivered[0]==r)return;
-                            delivered[0]=r;
-                            main.post(()->{if(token==generation && recipe==r){shown=r;events.applied(front);}});
+                            if(delivered[0]==r && seenExposure[0]==ev)return;
+                            delivered[0]=r;seenExposure[0]=ev;
+                            main.post(()->{if(token==generation && recipe==r && ev==exposureEpoch && !biasBusy){shown=r;events.applied(front);}});
                         }
                     } catch(IllegalStateException disappearingSurface) {
                         // Activity/surface may stop while the analysis callback is finishing.
@@ -149,9 +152,67 @@ final class CameraRig {
     }
     private void fail(long token,String message) {if(token==generation){stop();events.trouble(message);}}
     void setRecipe(Recipe r) {recipe=r;shown=null;if(finder!=null)finder.expect(r);}
-    boolean ready(){return capture!=null && shown!=null && shown==recipe;}
+    boolean ready(){return capture!=null && shown!=null && shown==recipe && !biasBusy;}
+    boolean changingExposure(){return biasBusy;}
+    static final class Bias {
+        final int low,high,index;final double step;
+        Bias(int low,int high,int index,double step){this.low=low;this.high=high;this.index=index;this.step=step;}
+        String value(){
+            if(index==0)return "0";
+            String s=String.format(java.util.Locale.ROOT,"%+.2f",index*step);
+            while(s.endsWith("0"))s=s.substring(0,s.length()-1);
+            return s.endsWith(".")?s.substring(0,s.length()-1):s;
+        }
+    }
+    Bias bias(){
+        if(camera==null)return null;
+        ExposureState state=camera.getCameraInfo().getExposureState();
+        if(!state.isExposureCompensationSupported())return null;
+        double step=state.getExposureCompensationStep().doubleValue();
+        if(!(step>0 && step<=1))return null;
+        int limit=(int)Math.floor(1d/step+1e-8);
+        int low=Math.max(-limit,state.getExposureCompensationRange().getLower());
+        int high=Math.min(limit,state.getExposureCompensationRange().getUpper());
+        return low<high?new Bias(low,high,state.getExposureCompensationIndex(),step):null;
+    }
+    void shift(int direction){
+        Bias b=bias();
+        if(!ready() || b==null || biasBusy)return;
+        int next=Math.max(b.low,Math.min(b.high,b.index+(direction<0?-1:1)));
+        if(next==b.index)return;
+        long token=generation;biasBusy=true;shown=null;
+        try{
+            ListenableFuture<Integer> apply=camera.getCameraControl().setExposureCompensationIndex(next);
+            apply.addListener(()->{
+                if(token!=generation)return;
+                try{
+                    if(apply.get()!=next)throw new IllegalStateException("Different exposure applied");
+                    biasDone(true);
+                }catch(Exception rejected){restoreBias(token,b.index);}
+            },activity.getMainExecutor());
+        }catch(RuntimeException rejected){restoreBias(token,b.index);}
+    }
+    private void restoreBias(long token,int previous){
+        // Never show a requested EV as confirmed on failure. Restore the last confirmed camera
+        // index, then base the readout on the camera's measured ExposureState.
+        if(camera==null || generation!=token)return;
+        try{
+            ListenableFuture<Integer> restore=camera.getCameraControl().setExposureCompensationIndex(previous);
+            restore.addListener(()->{
+                if(generation!=token)return;
+                try{
+                    if(restore.get()!=previous)throw new IllegalStateException("EV rollback mismatch");
+                    biasDone(false);
+                }catch(Exception lost){fail(token,"未能确认曝光补偿。请重新打开镜头。");}
+            },activity.getMainExecutor());
+        }catch(RuntimeException lost){fail(token,"未能确认曝光补偿。请重新打开镜头。");}
+    }
+    private void biasDone(boolean success){
+        biasBusy=false;shown=null;exposureEpoch++;
+        events.exposureResult(success); // One fresh analysed frame must arrive before ready().
+    }
     void stop() {
-        generation++;shown=null;
+        generation++;shown=null;biasBusy=false;exposureEpoch++;
         if(watchdog!=null){main.removeCallbacks(watchdog);watchdog=null;}
         pose.disable();displays.unregisterDisplayListener(displayListener);
         if(finder!=null){finder.end();finder=null;}

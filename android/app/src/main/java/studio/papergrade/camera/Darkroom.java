@@ -30,6 +30,30 @@ final class Darkroom {
     static final class Plate {
         final Upright full,small;final int[] pixels;
         Plate(Upright full,Upright small,int[] pixels) {this.full=full;this.small=small;this.pixels=pixels;}
+        // Box-reduce once before proofing the four strips: fine railings / window grids should
+        // not turn into four aliased patterns. These are display proofs, not exported pixels.
+        Plate downsampleForStrips(int maxEdge,Cancel cancel) throws IOException {
+            double scale=Math.min(1d,(double)maxEdge/Math.max(small.w,small.h));
+            if(scale==1)return this;
+            int w=Math.max(1,(int)Math.round(small.w*scale)),h=Math.max(1,(int)Math.round(small.h*scale));
+            int[] out=new int[w*h];int step=small.rowStep(small.sw);
+            for(int y=0;y<h;y++){
+                if((y&7)==0)check(cancel);
+                int top=y*small.h/h,bottom=Math.max(top+1,(y+1)*small.h/h);
+                for(int x=0;x<w;x++){
+                    int left=x*small.w/w,right=Math.max(left+1,(x+1)*small.w/w);
+                    int r=0,g=0,b=0,n=(right-left)*(bottom-top);
+                    for(int sy=top;sy<bottom;sy++){
+                        int at=small.sy(left,sy)*small.sw+small.sx(left,sy);
+                        for(int sx=left;sx<right;sx++,at+=step){
+                            int p=pixels[at];r+=(p>>>16)&255;g+=(p>>>8)&255;b+=p&255;
+                        }
+                    }
+                    out[y*w+x]=0xff000000|((r+n/2)/n)<<16|((g+n/2)/n)<<8|((b+n/2)/n);
+                }
+            }
+            return new Plate(full,new Upright(w,h,1),out);
+        }
         Bitmap paint(int maxEdge, Recipe recipe, Cancel cancel) throws IOException {
             double scale=Math.min(1d,(double)maxEdge/Math.max(small.w,small.h));
             int w=Math.max(1,(int)Math.round(small.w*scale)),h=Math.max(1,(int)Math.round(small.h*scale));

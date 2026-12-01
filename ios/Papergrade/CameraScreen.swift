@@ -28,11 +28,7 @@ struct CameraScreen: View {
         }
     }
     private var heading: some View {
-        HStack(alignment: .lastTextBaseline) {
-            Masthead(title: "照相机")
-            Spacer()
-            Text("01 / CAMERA").font(.system(.caption2, design: .monospaced)).tracking(1).foregroundStyle(Ink.secondary).accessibilityHidden(true)
-        }
+        Masthead(title: "照相机")
     }
     private var finder: some View {
         ZStack {
@@ -49,9 +45,32 @@ struct CameraScreen: View {
     private var station: some View {
         VStack(spacing: 11) {
             HStack {
-                Text("取景参考 · 底片保留完整画面").font(.caption).foregroundStyle(Ink.secondary)
+                if rig.differentFrameRatio && rig.mode == .ready {
+                    Text("取景与底片比例不同，底片保留完整画面").font(.caption).foregroundStyle(Ink.secondary)
+                } else {
+                    Text("\(Recipe.filters[recipe.filter]) · \(recipe.grain == 0 ? "无颗粒" : Recipe.grains[recipe.grain])")
+                        .font(.caption).foregroundStyle(Ink.secondary)
+                }
                 Spacer()
-                Text("1×").font(.system(.caption, design: .monospaced)).foregroundStyle(Ink.secondary).accessibilityLabel("一倍广角")
+                if !rig.evValues.isEmpty {
+                    Menu {
+                        ForEach(rig.evValues, id: \.self) { stop in
+                            Button { rig.setBias(stop) } label: {
+                                if abs(rig.exposureBias-stop) < 0.025 { Label(evLabel(stop), systemImage: "checkmark") }
+                                else { Text(evLabel(stop)) }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "plusminus"); Text(evLabel(rig.exposureBias)).monospacedDigit()
+                            Image(systemName: "chevron.down").font(.caption2)
+                        }.font(.subheadline).foregroundStyle(Ink.paper).frame(minHeight: 44)
+                    }.disabled(archiving || rig.applyingBias || rig.mode != .ready)
+                    .accessibilityLabel("相机曝光补偿").accessibilityValue(evLabel(rig.exposureBias))
+                }
+            }
+            if let note = rig.meterNote {
+                Text(note).font(.caption).foregroundStyle(Ink.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
             ChoiceRail(title: "相纸", values: Recipe.papers, selection: recipe.paper, light: false) { recipe.paper = $0 }
                 .disabled(archiving)
@@ -59,7 +78,7 @@ struct CameraScreen: View {
             HStack {
                 ToolButton(symbol: "square.grid.2x2", label: "接触印样", action: openSheet)
                     .accessibilityValue("\(count) 张底片").disabled(archiving)
-                Spacer()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 Button(action: shutter) {
                     ZStack {
                         Circle().strokeBorder(Ink.paper, lineWidth: 1.5).frame(width: 76, height: 76)
@@ -68,8 +87,11 @@ struct CameraScreen: View {
                     }.opacity(canShoot ? 1 : 0.38)
                 }.buttonStyle(.plain).disabled(!canShoot)
                     .accessibilityLabel("快门，拍摄底片").accessibilityHint("拍摄并打开冲印台。彩色底片只保存在本机。")
-                Spacer()
                 Menu {
+                    if rig.canCenter {
+                        Button { rig.centerMeter() } label: { Label("重新以中央为准", systemImage: "scope") }
+                            .disabled(rig.mode != .ready || rig.applyingBias)
+                    }
                     Section("滤镜") { ForEach(Recipe.filters.indices, id: \.self) { i in
                         Button { recipe.filter = i } label: { if i == recipe.filter { Label(Recipe.filters[i], systemImage: "checkmark") } else { Text(Recipe.filters[i]) } }
                     } }
@@ -82,10 +104,15 @@ struct CameraScreen: View {
                         Text("调配").font(.caption)
                     }.frame(minWidth: 52, minHeight: 48).foregroundStyle(Ink.paper)
                 }.disabled(archiving).accessibilityLabel("调配滤镜与颗粒").accessibilityValue("\(Recipe.filters[recipe.filter])，\(Recipe.grains[recipe.grain])")
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }.padding(.vertical, 2)
         }
     }
-    private var canShoot: Bool { rig.mode == .ready && rig.hasMatchingFrame && !archiving }
+    private func evLabel(_ value: Float) -> String {
+        if abs(value) < 0.005 { return "0 EV" }
+        return value.formatted(.number.precision(.fractionLength(0...2)).sign(strategy: .always())) + " EV"
+    }
+    private var canShoot: Bool { rig.mode == .ready && rig.hasMatchingFrame && !rig.applyingBias && !archiving }
 }
 
 private struct FinderGlass: View {

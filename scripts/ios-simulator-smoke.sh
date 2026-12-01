@@ -27,4 +27,8 @@ xcrun simctl io "$id" screenshot "$tmp/screen.png"
 test "$(stat -f%z "$tmp/screen.png")" -gt 4096
 echo "Simulator process $first survived launch, and rendered a frame. Not a physical camera test."
 xcrun simctl terminate "$id" "$bundle"
+# Ad-hoc on the runner only: XCTest is not a distribution identity or a device build.
+xcodebuild -project ios/Papergrade.xcodeproj -scheme Papergrade -configuration Debug \
+  -destination "platform=iOS Simulator,id=$id" -parallel-testing-enabled NO \
+  -derivedDataPath "${RUNNER_TEMP:-$tmp}/PG-simulator-tests" test
 xcrun simctl shutdown "$id"

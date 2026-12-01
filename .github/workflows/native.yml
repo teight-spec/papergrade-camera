@@ -29,6 +29,7 @@ jobs:
           echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
       - name: Source of truth and pixel oracle
         run: |
+          python3 scripts/audit-source.py
           python3 scripts/generate-film.py --check
           python3 -m unittest discover -s tests -v
           python3 scripts/check-film.py java
@@ -64,11 +65,13 @@ jobs:
           persist-credentials: false
       - name: Source of truth, pixel oracle and Apple Image I/O smoke
         run: |
+          python3 scripts/audit-source.py
           python3 scripts/generate-film.py --check
           python3 -m unittest discover -s tests -v
           python3 scripts/check-film.py swift
           python3 scripts/proof-negative.py "$RUNNER_TEMP/zone-chart.png"
           scripts/proof-negative.sh "$RUNNER_TEMP/zone-chart.png" "$RUNNER_TEMP/proof.png"
+          ios/check.sh
       - name: Unsigned iPhone and simulator build
         run: |
           xcodebuild -version

@@ -1,0 +1,50 @@
+# 纸阶 / Papergrade · iPhone 工程
+
+iOS 16 起；SwiftUI + AVFoundation + Core Image / Core Graphics + Image I/O + PhotoKit。后置 1× 广角，无账号、网络客户端、麦克风、定位、相册读取或第三方依赖。原件是相机已经处理过的彩色 JPEG，不是 RAW。
+
+## 打开与运行
+
+完整 Xcode 打开 **Papergrade.xcodeproj**，选择共享的 **Papergrade** scheme。模拟器可检查无相机/空册状态及软件测试，不代替镜头。连接真机调试时需要所有者自行配置团队和唯一的 Bundle ID。工程未写入团队、证书、描述文件或发布签名。
+
+```sh
+cd ios
+python3 make_project.py --check
+./check.sh
+# 以下两步需要完整 Xcode 和 iOS SDK：
+xcodebuild -project Papergrade.xcodeproj -scheme Papergrade -configuration Release \
+  -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+xcodebuild -project Papergrade.xcodeproj -scheme Papergrade -configuration Release \
+  -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+
+# 有已安装的 iPhone 模拟器时：
+xcrun simctl list devices available
+xcodebuild -project Papergrade.xcodeproj -scheme Papergrade -configuration Debug \
+  -destination 'platform=iOS Simulator,id=<SIMULATOR_UDID>' -parallel-testing-enabled NO test
+```
+
+已提交 Xcode 工程和 scheme，不需安装生成器。添加/删除 Swift 文件后运行 `python3 make_project.py` 更新。成像表改自仓库根目录的 `shared/spec/film.json`，勿手改 `PapergradeFilm.swift`。
+
+## 真实数据路径
+
+- **拍摄。** 第一次进入照相机只申请相机权限。实时取景来自 `AVCaptureVideoDataOutput`；快门通过独立的 `AVCapturePhotoOutput` 取 JPEG，不是截取预览。两路连接使用窗口界面方向、禁用镜像，在支持时关闭视频防抖。取景完整适配屏幕；若实际视频与相机报告的静态照片比例不同，会显示提示。不支持的设备不显示模拟照片。离开照相机或应用进入非活动状态会停掉会话。
+- **曝光。** EV 菜单只有在相机支持时才出现；±1 档范围内的候选值按设备上下限收窄。通过 `lockForConfiguration` 和 `setExposureTargetBias` 设置真实自动曝光；等待回调时不能按快门。显示相机报告的值，进出印样不主动改写设备原值，新会话以系统初始曝光为准。调配菜单中“重新以中央为准”仅在具备能力时发送硬件连续对焦、测光或两者的请求；不谎称已合焦。不支持手动快门、ISO 或任意点测光。
+- **显影。** 取景由 Core Image 依照像素缓冲的色彩附件转入 sRGB；图片经 Image I/O 按 EXIF 方向解码，经 Core Graphics 绘入 sRGB 位图，再以同一份 Swift 内核计算灰度。成片为重新编码的无损 PNG，三个 sRGB 通道逐像素相等，不复制原 EXIF、GPS、IPTC、MakerNote、缩略预览或原方向标记。系统编码器可以添加色彩空间、像素尺寸等新的技术属性。
+- **尺寸。** 取景最长边 576、目标上限 12 fps，只持有一个待交付新帧；接触印样最长边 352，四张相纸试条的源最长边 220（试条里取同一中心裁切，大图不裁），冲印预览最长边 1080。各种预览和成片使用同一相纸、滤镜、颗粒种子；各自采样网格及相机 ISP 不同，不承诺放大取景截图能和全尺寸静态照片逐像素相同。导出保留方向与比例，最长边 4096、至多 12,582,912 像素；Image I/O 先缩解，RGB 位图原地改写，同一时刻至多一份大型静态显影作业。
+- **保管。** 私有应用支持目录按曝光 UUID 分开存 JPEG、配方/种子记录和小样。建底片先写隐藏临时目录，完成后原子改名入册；改配方先生成新缩略图，再原子替换记录。绝不重写底片。应用不把此目录纳入系统备份；删除应用会丢失未另行保存的底片。未知/损坏记录不被静默销毁；只清理自己可辨认的废弃临时文件。处于 PhotoKit 提交中的输出有独立持有记录，在回调前不会被清理。
+- **输出。** 用户点击保存才申请 `.addOnly` 访问。点击“收好”或成功准备输出时保留配方；退出前未收好的选择不是已保存的编辑。相册拒绝、输出失败会明确提示；写入前可取消，开始 PhotoKit 提交后等待确认再提示成功。删除本机底片有二次确认，不触碰系统相册。系统相册自身可能按用户选择同步。
+- **界面。** 系统字体和动态字号，较大字号换行/改列，常用操作提供 VoiceOver 名称和选中状态。实际 VoiceOver、真实触控、强光可见性和最大字号的可用性仍是实机放行项。
+
+## 运行过的本地验收
+
+本机 macOS 26.2、Apple Swift 6.3.3、Command Line Tools，`./check.sh` 退出 0：
+
+- 属性清单/隐私清单、工程、共享 scheme 与 app/test target、源和资源引用、图标文件均检查通过。
+- 用 Apple 原生 Image I/O 生成带真实 GPS 字典和私有 EXIF 注释的横向 JPEG，保存方向 6。实际归档、取图、冲印后验证四个不对称象限均正确旋转，印相 64×96、无原 GPS/EXIF 注释。
+- 重复冲印、更改相纸/滤镜/颗粒后，6,144 个导出像素的三个通道与共享内核逐一相等；相同种子给出同样的颗粒，四张试条彼此不同，彩色 JPEG 字节始终不变。
+- 重新打开独立的归档实例，配方与种子仍在；损坏卡片保留并报告。覆盖了取消后无孤立输出、运行中的写相册文件不被误清理、冷启动可回收遗留临时文件、删除只影响指定底片。
+- 5000×1600 输入经过真实 PNG 写入，长边为 4096；额外遍历长宽比例验证向上取整仍不超过像素预算。
+- 使用 Apple UIKit、SwiftUI、AVFoundation、Photos 的 **Mac Catalyst 16** API 兼容层，对全部 app Swift 源（包括 DEBUG 测试宿主）做静态类型检查。这个结果**不是**用 iPhoneOS SDK 编译或安装运行的证据。
+
+`Tests/ArchiveChecks.swift` 同时是上述 macOS 工具的实际断言和 iOS `PapergradeTests` 的 XCTest 入口；测试彩色图是内存生成的测试资源，不打包进应用。本机尝试真实 `xcodebuild` 时因仅安装 Command Line Tools 而停止，未下载 Xcode、未操作证书。iOS SDK 构建或模拟器结果以仓库 CI 对应提交的日志为准。
+
+**实体 iPhone 尚待测：** 相机权限拒绝/恢复、在场景切换/来电中断时释放恢复、画幅及横竖旋转、EV 对静物实拍的亮度影响、中央 AF/AE、相册仅添加权限与真实提交/失败、20 张连续拍摄/强退恢复、内存/功耗/温度、VoiceOver 和放大字体。参见总[发布门槛](../docs/RELEASE-GATES.md)。无实机验收和所有者批准的签名，本工程不能宣称为可直接安装的发行版。
