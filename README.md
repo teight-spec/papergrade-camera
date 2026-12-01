@@ -1,0 +1,24 @@
+# Papergrade · 纸阶
+一台只拍黑白的本地相机。按下快门，留下底片；在同一张底片上打四张相纸试条，再挑一张存进相册。没有账号、订阅、联网显影或彩色滤镜商店。
+
+**当前是双平台开发源码，不是手机安装包。** 本仓库没有 App Store、TestFlight 或 Android 商业签名发行版。独立 Swift/Java 成像内核、原生工程构建、模拟器和实体镜头是分开的验收项；以 [原生验证运行记录](../../actions/workflows/native.yml) 与[发布门槛](docs/RELEASE-GATES.md) 为准。没有把试验输出当作手机实拍，也没有把源码发布当作应用上架。
+
+## 拍、选、留
+- **拍。** 打开黑白取景器选择相纸。快门拍摄真正的静态照片，不是截屏。每张原始 JPEG 及其配方、颗粒种子留在应用自己的私有空间。
+- **选。** 打开接触印样，点击任一底片。试条并排显示这张底片在银盐、雾面、硬调、纤维四种相纸上的真实差别，再选择全色、黄镜、红镜、绿镜，以及无、细、粗三档颗粒。改印不会改动原始底片。
+- **留。** 要保存时才写入系统相册，输出为去除源元数据的新 PNG。Android 使用分区存储；iOS 申请“仅添加照片”。底片不参与系统备份，卸载应用会失去未导出的私有底片；已导出的照片不受影响。系统相册自身可能按用户的设备设置同步，与应用无关。
+- **有意为之的边界。** 不是 RAW 相机。Android 按捕获源尺寸分条导出；iOS 为内存有界，单张导出最长边 4096 像素且不超过 12,582,912 像素。小样、屏幕取景、厂商 ISP 与最终成片不等同于同一像素采样。
+
+## 开发者运行
+- iOS：在完整 Xcode 中打开 `ios/Papergrade.xcodeproj`，选择 **Papergrade** 和 iOS 16+ 模拟器。实体设备需所有者认可的签名/分发方式；不会自动下载证书。无实体镜头时不要把模拟器当成摄像头。
+- Android：JDK 17、Android SDK 35，打开 `android/` 为工程。Android 10+；命令行 `cd android && ./gradlew :app:testDebugUnitTest :app:assembleRelease`。release 构建默认未签名。调试工具只用于开发，不是消费级分发。
+- 成像回归（Python 3 标准库，无付费依赖）：
+
+```sh
+python3 scripts/generate-film.py --check
+python3 -m unittest discover -s tests -v
+python3 scripts/check-film.py swift     # 安装 Swift 的机器
+python3 scripts/check-film.py java      # 安装 JDK 的机器
+```
+
+[产品取舍](docs/DESIGN.md) · [官方接口、竞品和开源代码研究](docs/RESEARCH.md) · [成像管线](docs/IMAGE-PIPELINE.md) · [光学工作台](docs/OPTICAL-BENCH.md) · [发布验收](docs/RELEASE-GATES.md) · [来源与第三方说明](NOTICE.md)
