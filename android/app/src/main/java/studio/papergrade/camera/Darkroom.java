@@ -27,6 +27,16 @@ final class Darkroom {
         o.inScaled=false;
         return o;
     }
+    static final class TonePreview {
+        final Bitmap reference;
+        final TonalHistogram histogram;
+        TonePreview(Bitmap reference,TonalHistogram histogram){this.reference=reference;this.histogram=histogram;}
+    }
+    static final class Proof {
+        final Bitmap print;
+        final TonePreview tone;
+        Proof(Bitmap print,TonePreview tone){this.print=print;this.tone=tone;}
+    }
     /** One small sRGB decode backs the print proof and all four real test strips. */
     static final class Plate {
         final Upright full,small;final int[] pixels;
@@ -55,27 +65,89 @@ final class Darkroom {
             }
             return new Plate(full,new Upright(w,h,1),out);
         }
-        Bitmap paint(int maxEdge, Recipe recipe, Cancel cancel) throws IOException {
+        Bitmap paint(int maxEdge,Recipe recipe,Cancel cancel) throws IOException {
+            return proof(maxEdge,recipe,false,cancel).print;
+        }
+        Proof proof(int maxEdge,Recipe recipe,boolean withTone,Cancel cancel) throws IOException {
+            check(cancel);
             double scale=Math.min(1d,(double)maxEdge/Math.max(small.w,small.h));
             int w=Math.max(1,(int)Math.round(small.w*scale)),h=Math.max(1,(int)Math.round(small.h*scale));
-            Bitmap print=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+            Bitmap print=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888),reference=null;
             boolean ok=false;
             try {
-                int step=small.rowStep(small.sw);
-                int[] row=new int[w],indexOffset=new int[w],xx=new int[w];
-                for(int x=0;x<w;x++) {
-                    indexOffset[x]=(int)((long)x*small.w/w)*step;
-                    xx[x]=(int)((long)x*full.w/w);
-                }
+                Grid grid=new Grid(w,h);
+                int[] row=new int[w];
+                int[] blank=withTone?new int[w]:null;
+                TonalHistogram.Rows bins=withTone?new TonalHistogram.Rows(w,h):null;
+                if(withTone)reference=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
                 for(int y=0;y<h;y++) {
-                    if((y&15)==0) check(cancel);
-                    int sy=(int)((long)y*small.h/h),yy=(int)((long)y*full.h/h);
-                    int base=small.sy(0,sy)*small.sw+small.sx(0,sy);
-                    for(int x=0;x<w;x++) row[x]=recipe.film.pixel(pixels[base+indexOffset[x]],xx[x],yy);
+                    if((y&15)==0)check(cancel);
+                    int yy=(int)((long)y*full.h/h),base=grid.base(y);
+                    if(bins==null){
+                        for(int x=0;x<w;x++)row[x]=recipe.film.pixel(pixels[base+grid.offset[x]],grid.fullX[x],yy);
+                    }else{
+                        for(int x=0;x<w;x++){
+                            int raw=pixels[base+grid.offset[x]];
+                            row[x]=recipe.film.pixel(raw,grid.fullX[x],yy);
+                            blank[x]=neutralPixel(raw);
+                        }
+                        reference.setPixels(blank,0,w,0,y,w,1);
+                        if(bins.needs(y))bins.accept(y,blank,row);
+                    }
                     print.setPixels(row,0,w,0,y,w,1);
                 }
-                ok=true;return print;
-            } finally {if(!ok)print.recycle();}
+                check(cancel);
+                Proof result=new Proof(print,bins==null?null:new TonePreview(reference,bins.finish()));
+                ok=true;return result;
+            } finally {
+                if(!ok){print.recycle();if(reference!=null)reference.recycle();}
+            }
+        }
+
+        /** Expand after a normal proof is already visible. The existing print is neither decoded
+         * nor repainted. Use its actual displayed samples, and the same sRGB grid for the reference. */
+        TonePreview compare(Bitmap displayed,Cancel cancel) throws IOException {
+            check(cancel);
+            int w=displayed.getWidth(),h=displayed.getHeight();
+            Bitmap reference=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+            boolean ok=false;
+            try {
+                Grid grid=new Grid(w,h);
+                int[] blank=new int[w],printRow=new int[w];
+                TonalHistogram.Rows bins=new TonalHistogram.Rows(w,h);
+                for(int y=0;y<h;y++){
+                    if((y&15)==0)check(cancel);
+                    int base=grid.base(y);
+                    for(int x=0;x<w;x++)blank[x]=neutralPixel(pixels[base+grid.offset[x]]);
+                    reference.setPixels(blank,0,w,0,y,w,1);
+                    if(bins.needs(y)){
+                        displayed.getPixels(printRow,0,w,0,y,w,1);
+                        bins.accept(y,blank,printRow);
+                    }
+                }
+                check(cancel);
+                TonePreview result=new TonePreview(reference,bins.finish());
+                ok=true;return result;
+            }finally{if(!ok)reference.recycle();}
+        }
+        private static int neutralPixel(int raw){
+            int gray=PapergradeFilm.neutral((raw>>>16)&255,(raw>>>8)&255,raw&255);
+            return 0xff000000|gray*0x010101;
+        }
+        private final class Grid {
+            final int h;
+            final int[] offset,fullX;
+            Grid(int w,int h){
+                this.h=h;offset=new int[w];fullX=new int[w];int step=small.rowStep(small.sw);
+                for(int x=0;x<w;x++){
+                    offset[x]=(int)((long)x*small.w/w)*step;
+                    fullX[x]=(int)((long)x*full.w/w);
+                }
+            }
+            int base(int y){
+                int sy=(int)((long)y*small.h/h);
+                return small.sy(0,sy)*small.sw+small.sx(0,sy);
+            }
         }
     }
     static final class Source {

@@ -3,19 +3,15 @@ import UIKit
 
 private enum SavePhase { case idle, remembering, asking, developing, committing }
 private struct StripKey: Hashable { let filter: Int, grain: Int }
-private struct ProofKey: Hashable { let recipe: Recipe; let retry: Int }
 
 struct PrintRoom: View {
     let negative: Negative
     let close: (Negative) -> Void
     let showNotice: (StudioNotice) -> Void
-    @State private var recipe: Recipe
+    @State private var review: PrintPreviewState
     @State private var kept: Negative
-    @State private var image: CGImage?
-    @State private var imaged: Recipe?
     @State private var strip = [CGImage]()
     @State private var stripKey: StripKey?
-    @State private var previewFailed = false
     @State private var stripFailed = false
     @State private var retryID = 0
     @State private var savePhase = SavePhase.idle
@@ -27,8 +23,9 @@ struct PrintRoom: View {
 
     init(negative: Negative, close: @escaping (Negative) -> Void, showNotice: @escaping (StudioNotice) -> Void) {
         self.negative = negative; self.close = close; self.showNotice = showNotice
-        _recipe = State(initialValue: negative.recipe); _kept = State(initialValue: negative)
+        _review = State(initialValue: PrintPreviewState(recipe: negative.recipe)); _kept = State(initialValue: negative)
     }
+    private var recipe: Recipe { review.recipe }
     private var key: StripKey { StripKey(filter: recipe.filter, grain: recipe.grain) }
     private var locked: Bool { savePhase != .idle }
     var body: some View {
@@ -44,11 +41,13 @@ struct PrintRoom: View {
                     Masthead(title: "冲印台", light: true)
                     proof.frame(height: min(max(g.size.height * 0.39, 190), 520))
                     HStack {
-                        Text("原底片")
+                        Text(review.usingReference ? "底片灰阶参考" : "当前印相")
                         Spacer()
                         Text("\(String(negative.sourceWidth)) × \(String(negative.sourceHeight))").monospacedDigit()
                             .accessibilityLabel("原底片，\(negative.sourceWidth) 乘 \(negative.sourceHeight) 像素")
                     }.font(.caption2).foregroundStyle(Ink.graphite)
+                    TonalProofPanel(review: review, locked: locked,
+                        expand: { review.setExpanded(!review.expanded) }, swap: { review.toggleReference() }, retry: { review.retry() })
                     Rectangle().fill(Ink.graphite).frame(height: 1)
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .firstTextBaseline) {
@@ -59,9 +58,9 @@ struct PrintRoom: View {
                             ForEach(Recipe.papers.indices, id: \.self) { paper in testChip(paper) }
                         }
                     }
-                    ChoiceRail(title: "滤镜", values: Recipe.filters, selection: recipe.filter, light: true) { recipe.filter = $0 }
+                    ChoiceRail(title: "滤镜", values: Recipe.filters, selection: recipe.filter, light: true) { choose(\.filter, $0) }
                         .disabled(locked)
-                    ChoiceRail(title: "颗粒", values: Recipe.grains, selection: recipe.grain, light: true) { recipe.grain = $0 }
+                    ChoiceRail(title: "颗粒", values: Recipe.grains, selection: recipe.grain, light: true) { choose(\.grain, $0) }
                         .disabled(locked)
                     Text("预览按屏幕缩小；完整颗粒以保存的印相为准。")
                         .font(.caption).foregroundStyle(Ink.graphite)
@@ -71,7 +70,10 @@ struct PrintRoom: View {
                     if savePhase == .idle {
                         Button(action: export) { PaperAction(symbol: success == recipe ? "checkmark" : "square.and.arrow.down",
                             text: success == recipe ? "已保存 · 再存一张" : "保存黑白印相到「照片」") }
-                            .buttonStyle(.plain).disabled(imaged != recipe || image == nil).opacity(imaged == recipe && image != nil ? 1 : 0.48)
+                            .buttonStyle(.plain).disabled(!review.canSave).opacity(review.canSave ? 1 : 0.48)
+                        if review.usingReference {
+                            Text("参考不保存。回当前印相后可保存。").font(.caption).foregroundStyle(Ink.graphite)
+                        }
                     } else {
                         VStack {
                             HStack { ProgressView(); Text(stageDescription).font(.subheadline) }.frame(minHeight: 44)
@@ -85,16 +87,17 @@ struct PrintRoom: View {
             }
         }
         .foregroundStyle(Ink.black)
-        .task(id: ProofKey(recipe: recipe, retry: retryID)) {
-            let target = recipe
-            previewFailed = false
+        .task(id: review.request) {
+            let target = review.request
+            guard review.waiting else { return }
             do {
-                // Coalesce a quick sweep across a strip. Cancellable row loop prevents stale work.
+                // Coalesce a quick sweep across a strip. A new generation cancels
+                // this task and independently prevents an old return from publishing.
                 try await Task.sleep(nanoseconds: 45_000_000)
-                let result = try await NegativeArchive.shared.preview(negative.id, recipe: target)
-                try Task.checkCancellation(); guard target == recipe else { return }
-                image = result; imaged = target
-            } catch { if !Task.isCancelled && target == recipe { previewFailed = true; imaged = nil; image = nil } }
+                let result = try await NegativeArchive.shared.preview(negative.id, recipe: target.recipe, compare: target.compare)
+                try Task.checkCancellation()
+                if !review.accept(result, for: target) { review.reject(target) }
+            } catch { if !Task.isCancelled { review.reject(target) } }
         }
         .task(id: "\(key.filter):\(key.grain):\(retryID)") {
             let target = key
@@ -106,26 +109,34 @@ struct PrintRoom: View {
             } catch { if !Task.isCancelled && key == target { stripFailed = true; stripKey = nil; strip = [] } }
         }
         .onChange(of: scene) { if $0 == .background && (savePhase == .asking || savePhase == .developing) { saveTask?.cancel() } }
-        .onDisappear { if savePhase != .committing { saveTask?.cancel() } }
+        .onDisappear {
+            review.setExpanded(false)
+            if savePhase != .committing { saveTask?.cancel() }
+        }
     }
 
     private var proof: some View {
         ZStack {
             Rectangle().fill(Ink.panel)
-            if let image, imaged == recipe {
+            if let image = review.visible {
                 Image(decorative: image, scale: 1).resizable().scaledToFit().padding(6)
-                    .accessibilityElement(children: .ignore).accessibilityLabel("黑白印相预览，\(recipe.label)")
-            } else if previewFailed {
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(review.usingReference ? "底片灰阶参考，同尺寸，不可保存" : "黑白印相预览，\(recipe.label)")
+            } else if review.failed {
                 VStack(spacing: 8) {
-                    Text("这张底片暂时不能显影").font(.subheadline)
-                    Button("重试显影") { retryID += 1 }.frame(minHeight: 44)
+                    Text(review.expanded ? "阶调校样暂时不可用" : "这张底片暂时不能显影").font(.subheadline)
+                    if !review.expanded {
+                        Button("重试显影") { review.retry(); retryID += 1 }.frame(minHeight: 44)
+                    }
                 }.foregroundStyle(Ink.paper)
-            } else { ProgressView("正在显影").tint(Ink.paper).foregroundStyle(Ink.paper) }
+            } else {
+                ProgressView(review.usingReference ? "正在更新底片参考" : "正在显影").tint(Ink.paper).foregroundStyle(Ink.paper)
+            }
         }
     }
     private func testChip(_ index: Int) -> some View {
         let chosen = recipe.paper == index
-        return Button { recipe.paper = index } label: {
+        return Button { choose(\.paper, index) } label: {
             VStack(spacing: 4) {
                 ZStack {
                     Rectangle().fill(Ink.panel)
@@ -145,6 +156,10 @@ struct PrintRoom: View {
             }.padding(3).overlay(Rectangle().strokeBorder(chosen ? Ink.darkRed : Ink.rule, lineWidth: chosen ? 2 : 1)).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(locked)
             .accessibilityLabel("相纸试条，\(Recipe.papers[index])").accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+    private func choose(_ field: WritableKeyPath<Recipe, Int>, _ index: Int) {
+        guard !locked else { return }
+        var next = recipe; next[keyPath: field] = index; review.choose(next)
     }
     private var stageDescription: String {
         switch savePhase {
@@ -173,7 +188,7 @@ struct PrintRoom: View {
         }
     }
     private func export() {
-        guard !locked, imaged == recipe, image != nil else { return }
+        guard !locked, review.canSave else { return }
         let selected = recipe
         savePhase = .asking
         saveTask = Task { @MainActor in

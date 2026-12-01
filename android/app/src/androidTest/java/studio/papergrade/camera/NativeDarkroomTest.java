@@ -77,6 +77,59 @@ public final class NativeDarkroomTest {
             }
         }finally{ExposureStore.discard(dir);}
     }
+    @Test public void tonalPairMatchesBitmapsAndKeepsNeutralReferenceAcrossLooks() throws Exception {
+        Context c=isolated();File dir=c.getNoBackupFilesDir();assertTrue(dir.mkdirs());
+        File jpeg=new File(dir,"asymmetric-tonal.jpg");
+        java.util.List<Bitmap> scratch=new java.util.ArrayList<>();
+        try{
+            negative(jpeg,6);byte[] original=digest(jpeg);
+            Darkroom.Source source=new Darkroom.Source(jpeg);
+            Darkroom.Plate plate=source.plate(1280,Darkroom.NEVER);
+            Recipe soft=new Recipe(1,1,2,1984),carbon=new Recipe(2,3,1,1984);
+
+            Darkroom.Proof folded=plate.proof(1280,soft,false,Darkroom.NEVER);
+            scratch.add(folded.print);assertNull("Folded path never builds the extra raster or bins",folded.tone);
+            Darkroom.TonePreview attached=plate.compare(folded.print,Darkroom.NEVER);
+            scratch.add(attached.reference);
+            assertEquals(32,attached.reference.getWidth());assertEquals(48,attached.reference.getHeight());
+            assertHistogram(attached.histogram,attached.reference,folded.print);
+            Bitmap raw=BitmapFactory.decodeFile(jpeg.getAbsolutePath(),Darkroom.colors());
+            scratch.add(raw);
+            for(int y=0;y<attached.reference.getHeight();y++)for(int x=0;x<attached.reference.getWidth();x++){
+                // EXIF 6 (90° clockwise). Mapped explicitly here rather than reusing Upright.
+                int p=raw.getPixel(y,raw.getHeight()-1-x);
+                int v=PapergradeFilm.neutral(Color.red(p),Color.green(p),Color.blue(p));
+                assertEquals(0xff000000|v*0x010101,attached.reference.getPixel(x,y));
+            }
+
+            Darkroom.Proof combined=plate.proof(1280,soft,true,Darkroom.NEVER);
+            scratch.add(combined.print);scratch.add(combined.tone.reference);
+            assertTrue("Expanding does not perturb grain or printed bytes",folded.print.sameAs(combined.print));
+            assertTrue(attached.reference.sameAs(combined.tone.reference));
+            assertHistogram(combined.tone.histogram,combined.tone.reference,combined.print);
+
+            Darkroom.Proof revised=plate.proof(1280,carbon,true,Darkroom.NEVER);
+            scratch.add(revised.print);scratch.add(revised.tone.reference);
+            assertTrue("A recipe change never changes the JPEG reference",attached.reference.sameAs(revised.tone.reference));
+            assertFalse("The actual developed raster changed",folded.print.sameAs(revised.print));
+            assertHistogram(revised.tone.histogram,revised.tone.reference,revised.print);
+            java.util.concurrent.atomic.AtomicInteger polls=new java.util.concurrent.atomic.AtomicInteger();
+            assertThrows(InterruptedIOException.class,()->plate.compare(folded.print,()->polls.incrementAndGet()>=3));
+            assertArrayEquals("Optional tonal work is read-only",original,digest(jpeg));
+        }finally{
+            for(Bitmap b:scratch)if(b!=null)b.recycle();
+            ExposureStore.discard(dir);
+        }
+    }
+    private static void assertHistogram(TonalHistogram h,Bitmap neutral,Bitmap print){
+        int[] raw=ProofPixels.distribution(neutral),processed=ProofPixels.distribution(print);
+        int a=0,b=0;
+        for(int i=0;i<32;i++){
+            assertEquals("reference display bin "+i,raw[i],h.at(true,i));a+=raw[i];
+            assertEquals("current print display bin "+i,processed[i],h.at(false,i));b+=processed[i];
+        }
+        assertEquals(h.samples,a);assertEquals(h.samples,b);
+    }
     @Test public void cancelThenPublishThenRemovePrivateNegative() throws Exception {
         Context c=isolated();ExposureStore s=new ExposureStore(c);PrintPublisher publisher=new PrintPublisher(c);Uri uri=null;
         ContentResolver resolver=c.getContentResolver();Recipe original=new Recipe(0,0,0,452);

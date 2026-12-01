@@ -64,9 +64,10 @@ public final class VirtualCameraFlowTest {
     private static final String SHUTTER="快门，拍摄一张底片";
     private static final String CONTACT="打开接触印样，查看本机底片";
     private static final String PROOF="这张底片的黑白印放预览";
+    private static final String REFERENCE="这张底片的中性灰阶参考，未应用相纸、滤镜或颗粒。";
     private static final String PICTURES="Pictures/Papergrade/";
 
-    @Test(timeout=145_000L)
+    @Test(timeout=180_000L)
     public void rearCameraFrameThenShutterThenReopenedNegativeThenPrint() throws Exception {
         String optIn=InstrumentationRegistry.getArguments().getString("papergradeVirtualCamera");
         assumeTrue("Virtual camera smoke test is opt-in on a disposable AVD", "true".equalsIgnoreCase(optIn));
@@ -135,10 +136,11 @@ public final class VirtualCameraFlowTest {
                         ()->read(gallery,root->contactTile(root,reopened.id))));
                 await("real proof and all four rendered strips",18_000,
                         ()->read(gallery,root->proofsReady(root)?Boolean.TRUE:null));
+                ContentResolver resolver=app.getContentResolver();
+                Set<Long> preexisting=matchingPrints(resolver,reopened.id);
                 int grade=(reopened.recipe.paper+1)%Recipe.PAPERS.length;
                 String strip="试条 "+(grade+1)+"，"+Recipe.PAPERS[grade];
-                tap(inst,await("alternate grade strip",6000,
-                        ()->read(gallery,root->point(root,v->description(v).startsWith(strip),true))));
+                exerciseTonalPanel(inst,gallery,strip);
                 await("selected, re-rendered, original-size proof",15_000,()->read(gallery,root->{
                     View selected=find(root,v->description(v).startsWith(strip) && v.isSelected());
                     return selected!=null && proofsReady(root) && visibleText(root).contains(
@@ -146,9 +148,8 @@ public final class VirtualCameraFlowTest {
                 }));
                 await("recipe saved against the same exposure",4000,
                         ()->disk.printRecipe(reopened).paper==grade?Boolean.TRUE:null);
-
-                ContentResolver resolver=app.getContentResolver();
-                Set<Long> preexisting=matchingPrints(resolver,reopened.id);
+                assertEquals("Opening reference, selecting paper and folding do not publish",preexisting,
+                        matchingPrints(resolver,reopened.id));
                 tap(inst,await("enabled save print control",8000,
                         ()->read(gallery,root->point(root,text("保存成片"),true))));
                 await("UI confirms scoped publication",24_000,()->{
@@ -172,6 +173,82 @@ public final class VirtualCameraFlowTest {
             try {if(ownPrint!=null)app.getContentResolver().delete(ownPrint,null,null);}
             finally {if(ownShot!=null && ownShot.dir.isDirectory())disk.remove(ownShot);}
         }
+    }
+
+    private static void exerciseTonalPanel(Instrumentation inst,ActivityScenario<CameraActivity> gallery,
+                                          String alternateStrip) throws Exception {
+        assertNull("Default/folded mode never shows tonal legend",read(gallery,root->legend(root,"底片灰阶")));
+        tap(inst,await("collapsed tonal disclosure",8000,()->read(gallery,root->point(root,text("阶调"),true))));
+        ImageReading paper=await("expanded histogram for this displayed print",12_000,()->read(gallery,root->{
+            ImageReading r=reading(root,PROOF);
+            return r!=null && legend(root,"底片灰阶")!=null && legend(root,"当前印相")!=null?r:null;
+        }));
+        tap(inst,await("compare neutral JPEG from print panel",8000,
+                ()->read(gallery,root->point(root,text("看底片参考"),true))));
+        ImageReading original=await("reference image displayed and actual Save disabled",10_000,()->read(gallery,root->{
+            ImageReading r=reading(root,REFERENCE);
+            return r!=null && referenceControls(root)?r:null;
+        }));
+        assertSame("Toggle the existing ImageView, not a differently sized card",paper.view,original.view);
+        assertEquals("Identical preview rectangle",paper.rect,original.rect);
+        assertEquals(paper.bitmap.getWidth(),original.bitmap.getWidth());assertEquals(paper.bitmap.getHeight(),original.bitmap.getHeight());
+        assertFalse("Switch button really changes the displayed pixels",paper.bitmap.sameAs(original.bitmap));
+        int[] base=ProofPixels.distribution(original.bitmap);
+        assertTraceText(read(gallery,root->legend(root,"底片灰阶")),base);
+        assertTraceText(read(gallery,root->legend(root,"当前印相")),ProofPixels.distribution(paper.bitmap));
+
+        // Deliberately choose paper while still looking at the neutral reference.
+        tap(inst,await("alternate paper from reference mode",8000,
+                ()->read(gallery,root->point(root,v->description(v).startsWith(alternateStrip),true))));
+        ImageReading forNewPaper=await("new paper leaves reference intent and never unlocks Save",12_000,
+                ()->read(gallery,root->{
+                    View selected=find(root,v->description(v).startsWith(alternateStrip) && v.isSelected());
+                    if(selected==null)return null;
+                    assertTrue("The reference return control stays enabled, and Save stays disabled",referenceControls(root));
+                    assertNull("Do not relabel a retained print as current on selection",reading(root,PROOF));
+                    return legend(root,"当前印相")==null?null:reading(root,REFERENCE);
+                }));
+        assertTrue("Changing paper cannot change the neutral JPEG view",original.bitmap.sameAs(forNewPaper.bitmap));
+        assertTraceText(read(gallery,root->legend(root,"底片灰阶")),base);
+        tap(inst,await("deliberate return to the newly selected print",8000,
+                ()->read(gallery,root->point(root,text("回当前印相"),true))));
+        ImageReading changed=await("only explicit return restores the current print and Save",9000,()->read(gallery,root->{
+            ImageReading r=reading(root,PROOF);
+            return r!=null && proofsReady(root)?r:null;
+        }));
+        assertFalse("Actual selected paper changes developed pixels",paper.bitmap.sameAs(changed.bitmap));
+        assertTraceText(read(gallery,root->legend(root,"当前印相")),ProofPixels.distribution(changed.bitmap));
+        tap(inst,await("collapse tonal proof",8000,()->read(gallery,root->point(root,text("收起阶调"),true))));
+        await("folded print has no reference/trace controls",8_000,()->read(gallery,root->
+                legend(root,"底片灰阶")==null && find(root,text("看底片参考"))==null && proofsReady(root)?Boolean.TRUE:null));
+    }
+    private static boolean referenceControls(View root){
+        View save=find(root,text("保存成片")),back=find(root,text("回当前印相"));
+        return save!=null && !save.isEnabled() && back!=null && back.isEnabled();
+    }
+    private static final class ImageReading{
+        final ImageView view;final Bitmap bitmap;final Rect rect;
+        ImageReading(ImageView view,Bitmap bitmap){
+            this.view=view;this.bitmap=bitmap;
+            int[] loc=new int[2];view.getLocationOnScreen(loc);
+            rect=new Rect(loc[0],loc[1],loc[0]+view.getWidth(),loc[1]+view.getHeight());
+        }
+    }
+    private static ImageReading reading(View root,String description){
+        View candidate=find(root,described(description));
+        if(!(candidate instanceof ImageView))return null;
+        ImageView image=(ImageView)candidate;
+        if(!(image.getDrawable() instanceof BitmapDrawable) || image.getWidth()==0 || image.getHeight()==0)return null;
+        return new ImageReading(image,((BitmapDrawable)image.getDrawable()).getBitmap());
+    }
+    private static String legend(View root,String prefix){
+        View v=find(root,x->x instanceof TextView && description(x).startsWith(prefix+"，"));
+        return v==null?null:((TextView)v).getText().toString();
+    }
+    private static void assertTraceText(String label,int[] bins){
+        assertNotNull("Accessible trace legend must exist",label);
+        assertTrue(label,label.contains("暗端 "+ProofPixels.endpoint(bins,0)));
+        assertTrue(label,label.contains("亮端 "+ProofPixels.endpoint(bins,31)));
     }
 
     private static void requireAndroidEmulator(){

@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import CoreImage
+import CryptoKit
 import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
@@ -8,7 +9,6 @@ import UniformTypeIdentifiers
 import XCTest
 @testable import Papergrade
 #if targetEnvironment(simulator)
-import CryptoKit
 import Photos
 #endif
 #endif
@@ -297,6 +297,204 @@ private func runFinderGeometryChecks() throws {
     try expect(feed.image == nil && !feed.stalled && shutterReadiness.last == false, "explicit lifecycle reset must not be reported as a stall")
     print("PASS  live finder expires after silent frame loss; stale/superseded frames never enable shutter; recovery restores it")
 }
+private func opaqueFixture(_ w: Int, _ h: Int, color: (Int, Int) -> (UInt8, UInt8, UInt8)) throws -> CGImage {
+    var data = Data(count: w*h*4)
+    data.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+        let raw = bytes.bindMemory(to: UInt8.self)
+        for y in 0..<h { for x in 0..<w {
+            let i = (y*w+x)*4, c = color(x,y)
+            raw[i] = c.0; raw[i+1] = c.1; raw[i+2] = c.2; raw[i+3] = 255
+        } }
+    }
+    let fmt = CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue)
+    guard let provider = CGDataProvider(data: data as CFData),
+          let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 4*w,
+                              space: Darkroom.sRGB, bitmapInfo: fmt, provider: provider,
+                              decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { throw StudioError.badSource }
+    return image
+}
+
+private func independentBins(_ image: CGImage) throws -> [Int] {
+    let rgb = try rgbBytes(image)
+    let w = image.width, h = image.height
+    let cols = min(128,w), rows = min(128,h)
+    var result = [Int](repeating: 0, count: 32)
+    // Independent decode and fraction calculation, not the production centers or render buffers.
+    for row in 0..<rows {
+        let y = Int((Double(row) + 0.5) / Double(rows) * Double(h) + 1e-9)
+        for col in 0..<cols {
+            let x = Int((Double(col) + 0.5) / Double(cols) * Double(w) + 1e-9)
+            let i = (y*w+x)*4, r = rgb[i], g = rgb[i+1], b = rgb[i+2]
+            try expect(r == g && g == b, "histogram proof is not achromatic")
+            result[Int(r)/8] += 1
+        }
+    }
+    return result
+}
+
+private func checkActualToneBins(_ frame: PreviewFrame) throws -> TonalProof {
+    guard let tones = frame.tonal else { throw CheckError.fail("paired request produced no comparison") }
+    try expect(tones.reference.width == frame.positive.width && tones.reference.height == frame.positive.height,
+               "relative sharpness was faked with a differently sized reference")
+    try expect(try independentBins(tones.reference) == tones.negative.values, "bottom reference chart did not sample its own bitmap")
+    try expect(try independentBins(frame.positive) == tones.positive.values, "print chart did not sample its own bitmap, including grain")
+    let expected = min(128, frame.positive.width) * min(128, frame.positive.height)
+    try expect(tones.negative.count == expected && tones.positive.count == expected, "pair does not share one bounded spatial sample")
+    return tones
+}
+
+private func runTonalGoldenChecks() throws {
+    let image = try opaqueFixture(137,83) { x,y in
+        let k = min(y,82-y)
+        return (UInt8(truncatingIfNeeded: 17*x + 3*k), UInt8(truncatingIfNeeded: 5*x + 9*k),
+                UInt8(truncatingIfNeeded: 7*x + 190 - 3*k))
+    }
+    let expected = [
+        (1,0,"41f27b8989899d3e9c058e61cadd4fdb6ce40320c472050c7e1d1bb34697a35d"),
+        (2,3,"a3064de971248ca5f6f48394e5fa3bbfc6f8a6205e200062ab7b1b99a5b72e9e")
+    ]
+    for (paper, filter, golden) in expected {
+        let paired = try Darkroom.paired(image, film: PapergradeFilm(paper: paper, filter: filter, grain: 0, seed: 0))
+        let tones = try checkActualToneBins(paired)
+        let counts = tones.negative.values + tones.positive.values
+        var bytes = Data()
+        for count in counts {
+            var n = UInt32(count).bigEndian
+            withUnsafeBytes(of: &n) { bytes.append(contentsOf: $0) }
+        }
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        try expect(digest == golden && tones.negative.count == 10_624, "shared black-and-white paired-bin oracle differed: \(digest)")
+    }
+    let film = PapergradeFilm(paper: 0, filter: 0, grain: 0, seed: 0)
+    for (w, h) in [(256,1), (1,256), (256,128)] {
+        let gradient = try opaqueFixture(w,h) { x,y in let n = UInt8(w == 1 ? y : x); return (n,n,n) }
+        let tones = try checkActualToneBins(Darkroom.paired(gradient, film: film))
+        let perBin = 4*min(128,min(w,h))
+        try expect(tones.negative.values == Array(repeating: perBin, count: 32), "even 8-bit ramp, center-grid endpoints, or thin image statistics incorrect")
+    }
+    let boundary = try opaqueFixture(4,1) { x,_ in let n: UInt8 = [7,8,247,248][x]; return (n,n,n) }
+    let edge = try checkActualToneBins(Darkroom.paired(boundary, film: film))
+    try expect(edge.negative.dark == 1 && edge.negative.light == 1 && edge.negative.values[1] == 1 && edge.negative.values[30] == 1,
+               "end bin thresholds shifted")
+    let singleton = try opaqueFixture(1,1) { _,_ in (248,34,108) }
+    let one = try checkActualToneBins(Darkroom.paired(singleton, film: film))
+    let v = PapergradeFilm.neutral(248,34,108)
+    try expect(one.negative.count == 1 && one.negative.values[Int(v)/8] == 1, "1×1 non-neutral sample lost or recolored")
+    try expect(TonalShare(count: 1, total: 16_384).text == "<0.1%" && !TonalShare(count: 0, total: 16_384).rare,
+               "rounding hid a true nonzero tail or mislabeled an empty tail")
+    print("PASS  both shared 137×83 paired-bin SHA-256 oracles, full 8-bit ramp, sparse endpoints, narrow/1×1 fixtures")
+}
+
+@MainActor private func disclosureHeight(_ state: PrintPreviewState, width: Int, type: DynamicTypeSize) throws -> Int {
+    let renderer = ImageRenderer(content: TonalProofPanel(review: state, locked: false, expand: {}, swap: {}, retry: {})
+        .environment(\.dynamicTypeSize, type)
+        .frame(width: CGFloat(width)).background(Ink.paper))
+    renderer.scale = 1
+    guard let rendered = renderer.cgImage, rendered.width == width else {
+        throw CheckError.fail("actual proof disclosure did not render")
+    }
+    return rendered.height
+}
+
+@MainActor private func runTonalPreviewChecks() async throws {
+    let fm = FileManager.default
+    let base = fm.temporaryDirectory.appendingPathComponent("pg-tonal-\(UUID().uuidString)", isDirectory: true)
+    defer { try? fm.removeItem(at: base) }
+    let archive = NegativeArchive(root: base)
+    let input = try sourceJPEG(width: 153, height: 137), seed: UInt32 = 0xB9F2
+    let first = Recipe(), second = Recipe(paper: 2, filter: 2, grain: 2)
+    let n = try await archive.expose(jpeg: input, recipe: first, seed: seed)
+    let raw = base.appendingPathComponent(n.id.uuidString).appendingPathComponent("negative.jpg")
+    let filesBefore = try Set(fm.subpathsOfDirectory(atPath: base.path))
+    var state = PrintPreviewState(recipe: first)
+    let originalRequest = state.request
+    let plain = try await archive.preview(n.id, recipe: first, compare: false)
+    try expect(!state.expanded && plain.tonal == nil && state.accept(plain, for: originalRequest) && state.canSave,
+               "ordinary review lost its direct no-comparison path or can't save")
+    let collapsedHeight = try disclosureHeight(state, width: 284, type: .large)
+    try expect((44...50).contains(collapsedHeight), "closed disclosure unexpectedly occupies chart space")
+
+    state.setExpanded(true)
+    let opened = state.request
+    try expect(state.visible == nil && state.tonal == nil && !state.canSave, "pair entry retained an old rendered image")
+    let firstPair = try await archive.preview(n.id, recipe: first, compare: true)
+    let tone1 = try checkActualToneBins(firstPair)
+    try expect(state.accept(firstPair, for: opened) && state.canSave, "current approved comparison did not publish")
+    try expect(plain.positive.width == 137 && plain.positive.height == 153 &&
+               firstPair.positive.width == 137 && firstPair.positive.height == 153, "EXIF orientation lost in proof")
+    let ordinary = try rgbBytes(plain.positive), compiledPair = try rgbBytes(firstPair.positive)
+    for i in stride(from: 0, to: ordinary.count, by: 4) {
+        try expect(ordinary[i] == compiledPair[i], "enabling comparison changed the current print")
+    }
+    let firstHeight = try disclosureHeight(state, width: 284, type: .large)
+    let zoomedHeight = try disclosureHeight(state, width: 284, type: .accessibility3)
+    try expect(firstHeight > collapsedHeight + 120 && zoomedHeight >= firstHeight,
+               "open or accessible card did not lay out at narrow width: collapsed \(collapsedHeight), open \(firstHeight), accessible \(zoomedHeight)")
+    state.toggleReference()
+    try expect(state.visible === tone1.reference && !state.canSave && state.recipe == first, "look at reference mutated recipe or enabled saving")
+
+    state.choose(second)
+    let invalidated = state.request
+    let superseded = try await archive.preview(n.id, recipe: second, compare: true)
+    state.choose(first)
+    state.choose(second)
+    let latest = state.request
+    try expect(state.usingReference && state.visible == nil && state.tonal == nil && !state.canSave,
+               "new recipe briefly showed stale tones or switched away from reference")
+    try expect(!state.accept(superseded, for: invalidated) && !state.accept(firstPair, for: opened), "stale A→B→A return replaced active dialogue")
+    state.reject(invalidated)
+    try expect(state.waiting, "a stale error replaced the active request")
+    let secondPair = try await archive.preview(n.id, recipe: second, compare: true)
+    let tone2 = try checkActualToneBins(secondPair)
+    try expect(tone2.negative == tone1.negative && tone2.positive != tone1.positive, "editing print must change only the printed distribution")
+    let original = try rgbBytes(Darkroom.decode(at: raw, maximumSide: Darkroom.previewSide))
+    let reference = try rgbBytes(tone2.reference)
+    let ref1 = try rgbBytes(tone1.reference)
+    let developed = try rgbBytes(secondPair.positive)
+    let film = PapergradeFilm(paper: second.paper, filter: second.filter, grain: second.grain, seed: seed)
+    for y in 0..<153 { for x in 0..<137 {
+        let i = (y*137+x)*4
+        let r = original[i], g = original[i+1], b = original[i+2]
+        let expectNeutral = PapergradeFilm.neutral(r,g,b), expectPrint = film.gray(r,g,b,x: x,y: y)
+        try expect(reference[i] == expectNeutral && reference[i+1] == expectNeutral && reference[i+2] == expectNeutral &&
+                   ref1[i] == expectNeutral && developed[i] == expectPrint && developed[i+1] == expectPrint && developed[i+2] == expectPrint,
+                   "real proof code at \(x),\(y) did not use the common sRGB source or definite grain")
+    } }
+    try expect(state.accept(secondPair, for: latest) && state.visible === tone2.reference && !state.canSave,
+               "latest pair reset reference selection or unlocked save")
+    state.toggleReference()
+    try expect(state.visible === secondPair.positive && state.canSave, "return did not restore current print/save")
+    state.setExpanded(false)
+    try expect(state.tonal == nil && !state.usingReference && state.visible === secondPair.positive && !state.waiting,
+               "collapse retained comparison resources or rerendered the valid print")
+
+    // A failed render while on the reference route must allow a direct return to ordinary print.
+    state.setExpanded(true)
+    let again = state.request
+    try expect(!state.accept(secondPair, for: latest), "old presentation reappeared on reopen")
+    try expect(state.accept(secondPair, for: again), "valid reopened presentation did not publish")
+    state.toggleReference()
+    state.choose(first)
+    let failed = state.request
+    state.reject(failed)
+    state.toggleReference()
+    try expect(!state.expanded && !state.usingReference && state.waiting && state.recipe == first,
+               "failed comparison left the user stuck on reference or altered their recipe")
+    let cancelled = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        return try await archive.preview(n.id, recipe: second, compare: true)
+    }
+    do { _ = try await cancelled.value; throw CheckError.fail("cancelled paired request ran to completion") } catch is CancellationError {}
+    try expect(try Set(fm.subpathsOfDirectory(atPath: base.path)) == filesBefore && Data(contentsOf: raw) == input,
+               "simply viewing a comparison wrote or replaced archive data")
+    let export = try await archive.makePrint(n.id, recipe: second)
+    try expect(try independentBins(Darkroom.decode(at: export, maximumSide: Darkroom.previewSide)) == tone2.positive.values,
+               "save pipeline did not produce the selected print or saved neutral reference")
+    await archive.releasePrint(export)
+    try expect(!fm.fileExists(atPath: export.path) && (try Data(contentsOf: raw)) == input, "review/export changed the negative")
+    print("PASS  oriented JPEG two actual proof rasters and sampled bins; old renders rejected; reference disables save; real card rendered including Dynamic Type")
+}
+
 // Deliberately huge intrinsic finder plus simple geometric chrome. Use the actual
 // CameraPortrait (ViewThatFits, insets, and layout), never another implementation.
 private struct CameraLayoutFixture: View {
@@ -348,6 +546,8 @@ private struct CameraLayoutFixture: View {
 final class ArchiveIntegrationTests: XCTestCase {
     func testDurableNonDestructiveCameraPrintPipeline() async throws { try await runArchiveChecks() }
     func testPortraitShutterStaysPinnedAndUnclipped() async throws { try await runCameraLayoutChecks() }
+    func testTonalProofMatchesSharedGoldenBins() throws { try runTonalGoldenChecks() }
+    func testTonalPreviewUsesPairedBitmapsAndRejectsStaleGenerations() async throws { try await runTonalPreviewChecks() }
     func testFinderExpiresAndRecoversWithoutSessionInterruption() async throws { try await runFinderChecks() }
     func testFinderMapsOnlyCurrentAspectFitImageToCameraPixels() async throws {
         try runFinderGeometryChecks()
@@ -387,6 +587,16 @@ final class ArchiveIntegrationTests: XCTestCase {
         let negative = try await archive.expose(jpeg: input, recipe: Recipe(), seed: 0x5047_4349)
         let original = base.appendingPathComponent(negative.id.uuidString).appendingPathComponent("negative.jpg")
         let recipe = Recipe(paper: 2, filter: 1, grain: 1)
+        var review = PrintPreviewState(recipe: recipe)
+        review.setExpanded(true)
+        let requested = review.request
+        let paired = try await archive.preview(negative.id, recipe: recipe, compare: true)
+        try expect(review.accept(paired, for: requested), "pre-save comparison did not publish")
+        review.toggleReference()
+        try expect(!review.canSave, "reference must never be handed to Photos")
+        review.toggleReference()
+        review.setExpanded(false)
+        try expect(review.canSave && review.tonal == nil && review.recipe == recipe, "current print not restored before the one PhotoKit write")
         try await PhotosWriter.authorize()
         _ = try await archive.remember(negative.id, recipe: recipe)
         let printFile = try await archive.makePrint(negative.id, recipe: recipe)
@@ -428,6 +638,8 @@ final class ArchiveIntegrationTests: XCTestCase {
         try runFinderGeometryChecks()
         try runFinderTapGuards()
         try runCameraLayoutChecks()
+        try runTonalGoldenChecks()
+        try await runTonalPreviewChecks()
     }
 }
 #endif

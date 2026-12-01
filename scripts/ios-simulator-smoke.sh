@@ -63,18 +63,9 @@ xcrun simctl privacy "$id" grant photos-add "$bundle"
 python3 ios/Tests/simulator_photo_readback.py snapshot "$id" > "$tmp/photos-before.json"
 xcodebuild "${args[@]}" -resultBundlePath "$tmp/Native.xcresult" test-without-building
 xcrun xcresulttool get test-results tests --path "$tmp/Native.xcresult" > "$tmp/tests.json"
-python3 - "$tmp/tests.json" <<'PY'
-import json,sys
-def walk(x):
-    if isinstance(x,list):
-        for v in x: yield from walk(v)
-    if isinstance(x,dict):
-        yield x
-        for v in x.values(): yield from walk(v)
-required="testCommitsOneGeneratedPrintWithAddOnlyPhotos"
-nodes=[x for x in walk(json.load(open(sys.argv[1]))) if required in str(x.get("name",""))]
-if not any(n.get("result","").lower()=="passed" for n in nodes):
-    raise SystemExit(f"Disposable PhotoKit integration must really pass, not skip: {[(x.get('name'),x.get('result')) for x in nodes]}")
-print("Confirmed the named hosted XCTest passed, not skipped: real add-only PhotoKit commit on disposable simulator.")
-PY
+python3 scripts/verify-apple-tests.py "$tmp/tests.json" \
+  testCommitsOneGeneratedPrintWithAddOnlyPhotos \
+  testPortraitShutterStaysPinnedAndUnclipped \
+  testTonalProofMatchesSharedGoldenBins \
+  testTonalPreviewUsesPairedBitmapsAndRejectsStaleGenerations
 python3 ios/Tests/simulator_photo_readback.py verify "$id" "$bundle" "$tmp/photos-before.json"

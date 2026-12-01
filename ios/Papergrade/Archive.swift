@@ -175,9 +175,17 @@ actor NegativeArchive {
         if !fm.fileExists(atPath: url.path) { try makeProof(current, directory: directory) }
         return try Darkroom.decode(at: url, maximumSide: 352)
     }
-    func preview(_ id: UUID, recipe: Recipe) throws -> CGImage {
+    func preview(_ id: UUID, recipe: Recipe, compare: Bool) throws -> PreviewFrame {
+        guard recipe.valid else { throw StudioError.metadata }
+        try Task.checkCancellation()
         let directory = try folder(id), current = try read(directory, id: id)
-        return try Darkroom.render(at: negativeURL(directory), recipe: recipe, seed: current.seed, maximumSide: 1080)
+        let url = negativeURL(directory)
+        if !compare {
+            return PreviewFrame(positive: try Darkroom.render(at: url, recipe: recipe, seed: current.seed, maximumSide: Darkroom.previewSide), tonal: nil)
+        }
+        let input = try Darkroom.decode(at: url, maximumSide: Darkroom.previewSide)
+        let film = PapergradeFilm(paper: recipe.paper, filter: recipe.filter, grain: recipe.grain, seed: current.seed)
+        return try Darkroom.paired(input, film: film)
     }
 
     func testStrip(_ id: UUID, filter: Int, grain: Int) throws -> [CGImage] {

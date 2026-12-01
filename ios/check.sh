@@ -28,7 +28,7 @@ print("PASS  shared scheme resolves to app/test targets; Swift sources, resource
 PY
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 xcrun swiftc -O -swift-version 5 -parse-as-library -module-cache-path "$CACHE" -sdk "$SDK" \
-  Papergrade/Archive.swift Papergrade/CameraPortrait.swift Papergrade/Darkroom.swift Papergrade/FinderFeed.swift Papergrade/FinderGeometry.swift Papergrade/PapergradeFilm.swift Tests/ArchiveChecks.swift -o "$WORK/archive-checks"
+  Papergrade/Archive.swift Papergrade/CameraPortrait.swift Papergrade/Darkroom.swift Papergrade/FinderFeed.swift Papergrade/FinderGeometry.swift Papergrade/Ink.swift Papergrade/PapergradeFilm.swift Papergrade/TonalProof.swift Papergrade/TonalProofPanel.swift Tests/ArchiveChecks.swift -o "$WORK/archive-checks"
 "$WORK/archive-checks"
 # Mac Catalyst overlays include real UIKit/SwiftUI/AVFoundation/PhotoKit API signatures.
 # This compatibility check is NOT an iPhoneOS / simulator build or physical test.

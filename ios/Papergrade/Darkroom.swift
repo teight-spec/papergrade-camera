@@ -4,6 +4,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum Darkroom {
+    static let previewSide = 1080
     static let maxSide = 4096
     static let maxPixels = 12_582_912
     static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -70,6 +71,44 @@ enum Darkroom {
         let image = try decode(at: url, maximumSide: maximumSide)
         return try positive(image, film: PapergradeFilm(paper: recipe.paper, filter: recipe.filter, grain: recipe.grain, seed: seed))
     }
+    // This path runs only when the darkroom comparison is open. One decode,
+    // one input color conversion, and one extra sRGB bitmap of preview size.
+    static func paired(_ image: CGImage, film: PapergradeFilm) throws -> PreviewFrame {
+        try Task.checkCancellation()
+        let w = image.width, h = image.height
+        let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
+        guard w > 0, h > 0, max(w,h) <= previewSide,
+              let print = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4, space: sRGB, bitmapInfo: info),
+              let gray = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4, space: sRGB, bitmapInfo: info),
+              let printed = print.data?.assumingMemoryBound(to: UInt8.self),
+              let neutral = gray.data?.assumingMemoryBound(to: UInt8.self) else { throw StudioError.badSource }
+        print.interpolationQuality = .none
+        print.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        for y in 0..<h {
+            if y.isMultiple(of: 32) { try Task.checkCancellation() }
+            var p = printed.advanced(by: y*print.bytesPerRow), n = neutral.advanced(by: y*gray.bytesPerRow)
+            for x in 0..<w {
+                let direct = PapergradeFilm.neutral(p[0], p[1], p[2]), developed = film.gray(p[0], p[1], p[2], x: x, y: y)
+                n[0] = direct; n[1] = direct; n[2] = direct; n[3] = 255; n += 4
+                p[0] = developed; p[1] = developed; p[2] = developed; p += 4
+            }
+        }
+        // Sample the actual displayed output codes, after paper/filter/grain.
+        // At most 128×128 points on each image and identical positions on both.
+        let xs = TonalSampling.centers(w), ys = TonalSampling.centers(h)
+        var neg = [Int](repeating: 0, count: 32), pos = neg
+        for y in ys {
+            try Task.checkCancellation()
+            let p = printed.advanced(by: y*print.bytesPerRow), n = neutral.advanced(by: y*gray.bytesPerRow)
+            for x in xs {
+                neg[Int(n[x*4] >> 3)] += 1; pos[Int(p[x*4] >> 3)] += 1
+            }
+        }
+        guard let developed = print.makeImage(), let reference = gray.makeImage() else { throw StudioError.badSource }
+        return PreviewFrame(positive: developed, tonal: TonalProof(reference: reference,
+            negative: TonalBins(values: neg), positive: TonalBins(values: pos)))
+    }
+
     static func write(_ image: CGImage, to url: URL, png: Bool) throws {
         // A fresh destination receives only our developed pixels. Do not copy the source
         // CGImageSource, EXIF/IPTC/XMP/GPS, date, orientation, preview, or maker dictionary.

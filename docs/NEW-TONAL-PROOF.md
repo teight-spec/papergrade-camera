@@ -6,11 +6,11 @@
 
 - [ILFORD 原厂试印说明](https://www.ilfordphoto.com/exposure-testing/)与[分级印相](https://www.ilfordphoto.com/split-grade-printing/)先看同一负片上是否保住细节，再调整对比而不是追求漂亮数字。借的是对比判断，不模拟化学曝光秒数。
 - [Halide 的设计说明](https://www.lux.camera/pro-camera-action-introducing-halide-mark-ii/)区分真实 RAW 流上的仪表与处理过的预览。纸阶只有彩色 JPEG，不复刻 RAW 里的高光余量、斑马或自动保高光。
-- [darktable 的成片端警告](https://docs.darktable.org/usermanual/5.8/en/module-reference/utility-modules/darkroom/clipping/)与[原始传感器端警告](https://docs.darktable.org/usermanual/development/en/module-reference/utility-modules/darkroom/raw-overexposed/)分开。纸阶也给两条经过明确命名的参考，不把它们混成一条“测光”曲线，不搬其代码或资产。
+- [darktable 的成片端警告](https://docs.darktable.org/usermanual/5.8/en/module-reference/utility-modules/darkroom/clipping/)与[原始传感器端警告](https://docs.darktable.org/usermanual/5.8/en/module-reference/utility-modules/darkroom/raw-overexposed/)分开。纸阶也给两条经过明确命名的参考，不把它们混成一条“测光”曲线，不搬其代码或资产。
 
 ## 选定的流程
 1. 用户照常打开一张底片，原来的取景、试条、配置和保存路径原样可用。印放预览下只增加一个默认合拢的「阶调」按钮；打开不换页面。
-2. 展开看「底片灰阶」和「当前印相」同尺度分布。底片是**同一 JPEG 的中性灰度**，使用全色权重，不上相纸、滤镜或颗粒。印相是屏幕正在预览的当前配方输出，包含颗粒。两条曲线各显示暗部端（0–7）、亮部端（248–255）的取样比例，有文本，颜色不是唯一载体。
+2. 展开看「底片灰阶」和「当前印相」同尺度分布。底片是**同一 JPEG 的中性灰度**，使用全色权重，不上相纸、滤镜或颗粒。印相是屏幕正在预览的当前配方输出，包含颗粒。两条曲线各显示暗部端（0–7）、亮部端（248–255）的取样比例，有文本，颜色不是唯一载体。零表示这个有界网格没有取到，两端少量命中用「<0.1%」而不是四舍五入成零；细小灯点、高光纹理和物理测光仍要看画面本身。
 3. 「看底片参考」在**同一块图、同一边界**换到黑白参考，可立即「回当前印相」。只看、不修改原底片和配方。看参考时不让保存被误解成正在保存参考，回到当前印相再保存。换纸、滤镜或颗粒后不可把旧的印相及其阶调显示成当前结果。
 4. 灰阶分布不是好坏评级；纯黑、纯白可以是有意的。只写「暗端」「亮端」，不称传感器裁切，不自动纠正曝光。默认不占取景、不挡快门、不要求用户看任何入门说明。
 
