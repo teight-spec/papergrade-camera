@@ -721,7 +721,7 @@ private func checkStripCodes(_ batch: StripBatch, in box: CGRect, input: CGImage
         let actual = try rgbBytes(tile), film = PapergradeFilm(paper: paper, filter: filter, grain: grain, seed: seed)
         for y in 0..<h { for x in 0..<w {
             let origin = 4*((y+y0)*input.width+x+x0), i = 4*(y*w+x)
-            let want = film.gray(decoded[origin], decoded[origin+1], decoded[origin+2], x: x, y: y)
+            let want = film.gray(decoded[origin], decoded[origin+1], decoded[origin+2], x: x+x0, y: y+y0)
             if actual[i] != want || actual[i+1] != want || actual[i+2] != want {
                 throw CheckError.fail("paper \(paper) differs from actual source crop at \(x),\(y): \(actual[i]) vs \(want)")
             }
@@ -736,6 +736,31 @@ private func checkStripCodes(_ batch: StripBatch, in box: CGRect, input: CGImage
     let recipe = Recipe(paper: 1, filter: 2, grain: 2)
     try expect(StripPosition.allCases.map { $0.title } == ["整张","左上","上方","右上","左侧","中央","右侧","左下","下方","右下"],
                "menu order no longer corresponds to upright row-major positions")
+    // At this size both strip decodes preserve every source pixel. Give the
+    // two renderings the same recipe and compare their identical source area,
+    // including after EXIF orientation. No strip coordinate helper in this oracle.
+    for orientation in [1,6] {
+        let jpeg = try sourceJPEG(width: 200, height: 200, orientation: orientation)
+        let n = try await archive.expose(jpeg: jpeg, recipe: recipe, seed: 123)
+        let original = base.appendingPathComponent(n.id.uuidString).appendingPathComponent("negative.jpg")
+        for grain in [0,2] {
+            let full = try await archive.testStrip(n.id, filter: recipe.filter, grain: grain)
+            let crop = try await archive.testStrip(n.id, filter: recipe.filter, grain: grain, position: .lowerRight)
+            try expect(full.tiles.count == 4 && crop.tiles.count == 4, "not all paper grades present")
+            for paper in full.tiles.indices {
+                let f = full.tiles[paper], c = crop.tiles[paper]
+                try expect(f.width == 200 && f.height == 200 && c.width == 75 && c.height == 75,
+                           "overlap fixture was resampled")
+                let whole = try rgbBytes(f), region = try rgbBytes(c)
+                for y in 0..<75 {
+                    let i = 4*((y+125)*200+125), j = 4*y*75
+                    try expect(whole[i..<(i+300)].elementsEqual(region[j..<(j+300)]),
+                               "same source pixels changed between proof positions at grain " + String(grain))
+                }
+            }
+        }
+        try expect(try Data(contentsOf: original) == jpeg, "checking strip overlap altered the negative")
+    }
     for rotate in [false,true] {
         let f = try await AuthoredStripFixture.archive(rotate, in: archive, under: base, recipe: recipe)
         let n = f.negative

@@ -64,7 +64,7 @@ enum Darkroom {
         let input = position == .whole ? whole : try cropStrip(whole, to: window)
         let tiles = try Recipe.papers.indices.map { paper in
             try Task.checkCancellation()
-            return try positive(input, film: PapergradeFilm(paper: paper, filter: filter, grain: grain, seed: seed))
+            return try positive(input, film: PapergradeFilm(paper: paper, filter: filter, grain: grain, seed: seed), proofWindow: window)
         }
         return StripBatch(window: window, tiles: tiles)
     }
@@ -91,6 +91,10 @@ enum Darkroom {
     // One opaque RGBA sRGB bitmap. Core Graphics color-manages the source profile on draw.
     // The canonical integer transform writes three strictly equal sRGB codes in place.
     static func positive(_ image: CGImage, film: PapergradeFilm) throws -> CGImage {
+        try positive(image, film: film, proofWindow: nil)
+    }
+
+    private static func positive(_ image: CGImage, film: PapergradeFilm, proofWindow: ProofWindow?) throws -> CGImage {
         let w = image.width, h = image.height
         guard w > 0, h > 0, max(w,h) <= maxSide, w*h <= maxPixels,
               let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4,
@@ -98,11 +102,15 @@ enum Darkroom {
               let base = ctx.data?.assumingMemoryBound(to: UInt8.self) else { throw StudioError.badSource }
         ctx.interpolationQuality = .none
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        // Anchor strip grain to the upright original, not to the selected
+        // crop or thumbnail origin. Full prints keep their existing path.
+        let sourceXs = proofWindow.map { window in (0..<w).map { window.x + $0 * window.width / w } }
         for y in 0..<h {
             if y.isMultiple(of: 32) { try Task.checkCancellation() }
+            let sourceY = proofWindow.map { $0.y + y * $0.height / h } ?? y
             var p = base.advanced(by: y*ctx.bytesPerRow)
             for x in 0..<w {
-                let v = film.gray(p[0], p[1], p[2], x: x, y: y)
+                let v = film.gray(p[0], p[1], p[2], x: sourceXs?[x] ?? x, y: sourceY)
                 p[0] = v; p[1] = v; p[2] = v; p += 4
             }
         }
