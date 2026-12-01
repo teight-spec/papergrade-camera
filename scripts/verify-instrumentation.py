@@ -8,6 +8,7 @@ required = {
     "VirtualCameraFlowTest.rearCameraFrameThenShutterThenReopenedNegativeThenPrint",
     "NativeDarkroomTest.realDecodedJpegDrivesProofAndPngForAllExifOrientations",
     "NativeDarkroomTest.cancelThenPublishThenRemovePrivateNegative",
+    "NativeDarkroomTest.recentUsesCommittedIdentityAndReadOnlyThumbnailWithoutRevivingDeletedPath",
     "NativeDarkroomTest.tonalPairMatchesBitmapsAndKeepsNeutralReferenceAcrossLooks",
     "NativeNavigationTest.contactSheetIndependentOfCameraPermissionAndBackWorks",
 }

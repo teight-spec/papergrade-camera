@@ -68,7 +68,7 @@ public final class VirtualCameraFlowTest {
     private static final String REFERENCE="这张底片的中性灰阶参考，未应用相纸、滤镜或颗粒。";
     private static final String PICTURES="Pictures/Papergrade/";
 
-    @Test(timeout=180_000L)
+    @Test(timeout=235_000L)
     public void rearCameraFrameThenShutterThenReopenedNegativeThenPrint() throws Exception {
         String optIn=InstrumentationRegistry.getArguments().getString("papergradeVirtualCamera");
         assumeTrue("Virtual camera smoke test is opt-in on a disposable AVD", "true".equalsIgnoreCase(optIn));
@@ -83,7 +83,9 @@ public final class VirtualCameraFlowTest {
 
         ExposureStore disk=new ExposureStore(app);
         Set<String> before=existingDirectories(app);
-        ExposureStore.Shot ownShot=null;
+        List<ExposureStore.Shot> owned=new ArrayList<>(2);
+        byte[] latestBeforeReview;
+        Set<Long> latestBeforePublish;
         Uri ownPrint=null;
         try {
             try(ActivityScenario<CameraActivity> camera=ActivityScenario.launch(CameraActivity.class)){
@@ -96,30 +98,38 @@ public final class VirtualCameraFlowTest {
                     return host.getPaddingLeft()==safe.left && host.getPaddingTop()==safe.top
                             && host.getPaddingRight()==safe.right && host.getPaddingBottom()==safe.bottom?Boolean.TRUE:null;
                 }));
-                await("first processed CameraX frame (shutter ready and no error overlay)",20_000,()->{
-                    String note=read(camera,VirtualCameraFlowTest::visibleText);
-                    assertFalse(note,note.contains("取景器已暂停") || note.contains("打开取景器"));
-                    return read(camera,root->point(root,described(SHUTTER),false));
-                });
+                readyCamera(camera);
                 assertRealMonoPreview(camera);
-                // Inject an actual touch. Do not call any capture method or add camera test hooks.
-                tap(inst,await("visible enabled shutter after preview",5000,()->read(camera,root->point(root,described(SHUTTER),true))));
-                List<ExposureStore.Shot> found=await("a new, durably committed private JPEG",22_000,()->{
-                    String note=read(camera,VirtualCameraFlowTest::visibleText);
-                    assertFalse(note,note.contains("没有拍成") || note.contains("底片未能存入") || note.contains("无法准备底片"));
-                    List<ExposureStore.Shot> fresh=new ArrayList<>();
-                    for(ExposureStore.Shot s:disk.list())if(!before.contains(s.id))fresh.add(s);
-                    return fresh.isEmpty()?null:fresh;
-                });
-                assertEquals("One touch must create exactly one new exposure",1,found.size());
-                ownShot=found.get(0);
-                await("capture completion displayed on camera",4000,
-                        ()-> read(camera,root->visibleText(root).contains("已收好一张底片")?Boolean.TRUE:null));
+                assertCentredShutter(camera);
+                Set<String> taken=new HashSet<>(before);
+                ExposureStore.Shot first=captureThroughShutter(inst,camera,disk,taken,owned);
+                int firstCentre=assertCentredShutter(camera);
+                ExposureStore.Shot second=captureThroughShutter(inst,camera,disk,taken,owned);
+                assertNotEquals("Each deliberate shutter tap creates its own durable UUID",first.id,second.id);
+                assertEquals("Recent updates must not shift the centered shutter",firstCentre,assertCentredShutter(camera));
+                latestBeforeReview=sha256(second.negative());
+                latestBeforePublish=matchingPrints(app.getContentResolver(),second.id);
+
+                tap(inst,await("real latest negative directly from camera",8000,
+                        ()->read(camera,root->point(root,described(recentName(second)),true))));
+                await("production print view has the latest code and Camera origin",12_000,
+                        ()->read(camera,root->reviewMatches(root,second,"返回相机")?Boolean.TRUE:null));
+                // The route survives a real Activity recreation while the print is active.
+                camera.recreate();
+                await("recreated direct review still belongs to camera and latest UUID",12_000,
+                        ()->read(camera,root->reviewMatches(root,second,"返回相机")?Boolean.TRUE:null));
+                tap(inst,await("direct review returns to Camera",8000,
+                        ()->read(camera,root->point(root,described("返回相机"),true))));
+                readyCamera(camera);
+                awaitRecentImage(camera,second);
             }
 
-            // Recreate the launcher and a separate store object. No staged item or Activity field
-            // can substitute for the committed on-disk JPEG. This is not a force-stop test.
-            final ExposureStore.Shot reopened=new ExposureStore(app).read(ownShot.id);
+            // New Activity, not cached navigation or caller identity; recent restores from files.
+            final ExposureStore.Shot newest=new ExposureStore(app).read(owned.get(1).id);
+            final ExposureStore.Shot reopened=new ExposureStore(app).read(owned.get(0).id);
+            assertTrue(newest.negative().isFile() && newest.negative().length()>1024);
+            assertArrayEquals("Direct review leaves newest negative untouched",latestBeforeReview,sha256(newest.negative()));
+            assertEquals("Opening latest did not add a photo",latestBeforePublish,matchingPrints(app.getContentResolver(),newest.id));
             File jpeg=reopened.negative();
             File expected=new File(new File(new File(app.getNoBackupFilesDir(),"exposures-v1"),reopened.id),"negative.jpg");
             assertEquals(expected.getCanonicalFile(),jpeg.getCanonicalFile());
@@ -132,11 +142,12 @@ public final class VirtualCameraFlowTest {
             assertTrue("Usable photo dimensions",negative.layout.w>=120 && negative.layout.h>=120);
 
             try(ActivityScenario<CameraActivity> gallery=ActivityScenario.launch(CameraActivity.class)){
-                tap(inst,await("contact sheet control",8000,()->read(gallery,root->point(root,described(CONTACT),true))));
-                tap(inst,await("the new UUID's actual contact sheet tile",9000,
+                readyCamera(gallery);awaitRecentImage(gallery,newest);
+                tap(inst,await("contact sheet control in the camera header",8000,()->read(gallery,root->point(root,described(CONTACT),true))));
+                tap(inst,await("the earlier negative's actual contact sheet tile",9000,
                         ()->read(gallery,root->contactTile(root,reopened.id))));
-                await("real proof and all four rendered strips",18_000,
-                        ()->read(gallery,root->proofsReady(root)?Boolean.TRUE:null));
+                await("older UUID opens the same print room but returns to the sheet",18_000,
+                        ()->read(gallery,root->reviewMatches(root,reopened,"返回印样")?Boolean.TRUE:null));
                 ContentResolver resolver=app.getContentResolver();
                 Set<Long> preexisting=matchingPrints(resolver,reopened.id);
                 int grade=(reopened.recipe.paper+1)%Recipe.PAPERS.length;
@@ -167,13 +178,80 @@ public final class VirtualCameraFlowTest {
                 ownPrint=ContentUris.withAppendedId(collection(),after.iterator().next());
                 assertPng(resolver,ownPrint,negative.layout);
                 assertArrayEquals("Selecting a grade and exporting never change the JPEG",original,sha256(jpeg));
+                assertArrayEquals("Reviewing the newer negative does not modify it",latestBeforeReview,sha256(newest.negative()));
+                assertEquals("No print added by direct review of the newer negative",latestBeforePublish,matchingPrints(resolver,newest.id));
+                tap(inst,await("return to the contact sheet from its print room",8000,
+                        ()->read(gallery,root->point(root,described("返回印样"),true))));
+                await("actual contact sheet returned, not Camera",8000,
+                        ()->read(gallery,root->find(root,text("接触印样"))!=null && find(root,described(SHUTTER))==null?Boolean.TRUE:null));
             }
         } finally {
             // Touch only the exact newly identified test data. No clearing app data or
             // deleting by broad path. In a failed run an unobserved item may remain on the AVD.
             try {if(ownPrint!=null)app.getContentResolver().delete(ownPrint,null,null);}
-            finally {if(ownShot!=null && ownShot.dir.isDirectory())disk.remove(ownShot);}
+            finally {
+                for(ExposureStore.Shot shot:owned)if(shot.dir.isDirectory())disk.remove(shot);
+            }
         }
+    }
+
+    private static void readyCamera(ActivityScenario<CameraActivity> camera) throws Exception {
+        await("fresh processed CameraX frame (shutter ready and no error overlay)",20_000,()->{
+            String note=read(camera,VirtualCameraFlowTest::visibleText);
+            assertFalse(note,note.contains("取景器已暂停") || note.contains("打开取景器"));
+            return read(camera,root->point(root,described(SHUTTER),true));
+        });
+    }
+    private static int assertCentredShutter(ActivityScenario<CameraActivity> camera){
+        return read(camera,root->{
+            View shutter=find(root,described(SHUTTER));assertNotNull(shutter);
+            View row=(View)shutter.getParent();
+            assertTrue("Shutter must be in the center of the bottom action row",
+                    Math.abs(2*shutter.getLeft()+shutter.getWidth()-row.getWidth())<=2);
+            return 2*shutter.getLeft()+shutter.getWidth();
+        });
+    }
+    private static ExposureStore.Shot captureThroughShutter(Instrumentation inst,ActivityScenario<CameraActivity> camera,
+            ExposureStore store,Set<String> known,List<ExposureStore.Shot> owned) throws Exception {
+        // Inject an actual touch. No direct capture method or camera test hook.
+        tap(inst,await("visible ready shutter for another JPEG",9000,
+                ()->read(camera,root->point(root,described(SHUTTER),true))));
+        List<ExposureStore.Shot> found=await("a new durably committed private JPEG",22_000,()->{
+            String note=read(camera,VirtualCameraFlowTest::visibleText);
+            assertFalse(note,note.contains("没有拍成") || note.contains("底片未能存入") || note.contains("无法准备底片"));
+            List<ExposureStore.Shot> fresh=new ArrayList<>();
+            for(ExposureStore.Shot s:store.list())if(!known.contains(s.id))fresh.add(s);
+            return fresh.isEmpty()?null:fresh;
+        });
+        assertEquals("One touch makes exactly one new exposure",1,found.size());
+        ExposureStore.Shot committed=found.get(0);
+        known.add(committed.id);owned.add(committed);
+        await("capture completes without leaving Camera",5000,()->read(camera,root->{
+            assertNotNull("Never navigate away to print or sheet after exposure",find(root,described(SHUTTER)));
+            assertNull(find(root,text("印放台")));assertNull(find(root,text("接触印样")));
+            return visibleText(root).contains("已收好底片 "+committed.shortId())?Boolean.TRUE:null;
+        }));
+        awaitRecentImage(camera,committed);
+        return committed;
+    }
+    private static String recentName(ExposureStore.Shot shot){return "回看最近底片 "+shot.shortId();}
+    private static void awaitRecentImage(ActivityScenario<CameraActivity> camera,ExposureStore.Shot expected) throws Exception {
+        await("matching recent clickable tile with genuine bounded monochrome raster",12_000,
+                ()->read(camera,root->{
+                    View tile=find(root,described(recentName(expected)));
+                    if(tile==null || !tile.isEnabled())return null;
+                    View image=find(tile,v->laidOutBitmap(v)!=null);
+                    if(image==null)return null;
+                    Bitmap shown=laidOutBitmap(image);
+                    assertTrue("Bounded contact raster",Math.max(shown.getWidth(),shown.getHeight())<=288);
+                    ProofPixels.distribution(shown); // Exact displayed alpha/R/G/B policy.
+                    assertTrue("The result contains scene detail, not an empty swatch",monoStats(shown)[1]>=12);
+                    return Boolean.TRUE;
+                }));
+    }
+    private static boolean reviewMatches(View root,ExposureStore.Shot expected,String origin){
+        return find(root,described(origin))!=null && visibleText(root).contains("底片 "+expected.shortId())
+                && proofsReady(root);
     }
 
     private static void exerciseTonalPanel(Instrumentation inst,ActivityScenario<CameraActivity> gallery,

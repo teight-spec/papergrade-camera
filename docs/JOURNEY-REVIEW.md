@@ -13,6 +13,7 @@
 |---|---|---|
 | [Blackie 开发者商店文案](https://apps.apple.com/us/app/blackie/id904557761) | 直接进黑白相机，实时预览；其手动拍摄、预设、构图和即存系统相册是另一种完整路径。 | 要快门直达与黑白专注，不复制滤镜库存；也不默认污染相册。当前不标榜可代替它的手动快门、ISO、RAW 或多镜头。 |
 | [Halide 摄影团队解释回看改变](https://www.lux.camera/halide-2-7-its-a-keeper/) | 最近照片入口的高频使用得到单独优化：先出现上一张，不先让摄影者从一整库找它。 | 只借“确定的最近底片直达”；不申请整库，不搭复杂回看中间页或全相册克隆。 |
+| [Fossify Camera 原生实现，固定修订](https://github.com/FossifyOrg/Camera/blob/33b1d2212949ee2091b67fdea23c732518f03f63/app/src/main/kotlin/org/fossify/camera/activities/MainActivity.kt#L569-L615) | 阅读了最近预览的 Android 代码：从系统媒体 ID 得到 URI，Glide 画成圆形缩图，点开交给媒体查看意图；同一实现的相机入口会判断 Android 媒体读权限。 | 相同的快捷心智，不借其整库查询、权限、视图代码或 GPL 资产。纸阶只从已提交的私有曝光读取一张，进同一个可回退的冲印台。 |
 | [ILFORD 接触印样方法](https://www.ilfordphoto.com/making-a-contact-sheet/)与[darktable 的淘片](https://docs.darktable.org/usermanual/5.8/en/lighttable/lighttable-modes/culling/) | 一张张曝光后，成组接触印样是另一种判断任务。桌面并排放大有价值，不过不适合塞进掌上取景。 | 把「印样」与「回看」分开，都伸手可达；这一轮不增加评级、批量操作、连拍、夜视或“全部自动冲扫”。 |
 
 ## 基线逐段判读
@@ -31,7 +32,7 @@
 5. 相机界面的最近条目最多一张；提交回调即可更新，无需每张扫描全库。冷启动可后台读取已提交条目，缩图放在可丢弃的请求代中，长边不超过现有小缩图界限；提交后读旧索引、慢缩图、布局重建、删除或退出时的 stale 结果不得改写新画面。
 
 ### 品位与可访问性
-不是把取景器加一堆控制板。借胶片入册的小白纸边和单个登记点：大画面、深墨/灰纸、小号有节奏的字号、无磨砂炫光。稳定左侧包装防止版面随空/有图左右跳动；着色只做补充，真缩图/空态和可读标签、独立短编号才是状态。相机 UI 常规文字/背景算得的名义 WCAG 对比度约 iOS 16.0:1 / Android 14.7:1，次级文本也超过 4.5:1；这不是实机亮度或系统放大测试结论。[W3C 文本对比](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)。短按钮与实时功能使用 [Apple 44pt 建议](https://developer.apple.com/design/human-interface-guidelines/buttons)和 [Android 48dp 建议](https://developer.android.com/guide/topics/ui/accessibility/views/apps-views)。指示状态各有 VoiceOver/TalkBack 名称。禁用不能跟“已保存”并存。
+不是把取景器加一堆控制板。借胶片入册的小白纸边和单个登记点：大画面、深墨/灰纸、小号有节奏的字号、无磨砂炫光。稳定左侧包装防止版面随空/有图左右跳动；着色只做补充，真缩图/空态和可读标签、独立短编号才是状态。相机 UI 常规文字/背景算得的名义 WCAG 对比度约 iOS 15.8:1 / Android 14.7:1，次级文本也超过 4.5:1；这不是实机亮度或系统放大测试结论。[W3C 文本对比](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)。短按钮与实时功能使用 [Apple 44pt 建议](https://developer.apple.com/design/human-interface-guidelines/buttons)和 [Android 48dp 建议](https://developer.android.com/guide/topics/ui/accessibility/views/apps-views)。指示状态各有 VoiceOver/TalkBack 名称。禁用不能跟“已保存”并存。
 
 ### 反证与回归
 - 每张成功快门各产生唯一私有 JPEG，可拍两张而不打开任何页；只有持久提交刷新最新。本轮 Android 16 新建 AVD 走真实虚拟后摄、两次用户点击、看最新已提交编号、回相机，重开后还能从印样选之前那张；原 tonal 路径和仅一个确认导出要继续通过。

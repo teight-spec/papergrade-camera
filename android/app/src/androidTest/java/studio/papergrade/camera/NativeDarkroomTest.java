@@ -130,6 +130,44 @@ public final class NativeDarkroomTest {
         }
         assertEquals(h.samples,a);assertEquals(h.samples,b);
     }
+    @Test public void recentUsesCommittedIdentityAndReadOnlyThumbnailWithoutRevivingDeletedPath() throws Exception {
+        Context c=isolated();ExposureStore store=new ExposureStore(c);
+        Recipe recipe=new Recipe(0,0,0,31);
+        ExposureStore.Shot pending=null;
+        try {
+            ExposureStore.Shot oldStage=store.stage(recipe,1000);negative(oldStage.negative(),6);
+            ExposureStore.Shot older=store.commit(oldStage);
+            assertTrue(new File(older.dir,"captured.ok").setLastModified(100_000L));
+            ExposureStore.Shot newStage=store.stage(recipe,50);negative(newStage.negative(),1);
+            ExposureStore.Shot fresh=store.commit(newStage);
+            assertTrue(new File(fresh.dir,"captured.ok").setLastModified(200_000L));
+
+            // Unpublished stage with a complete JPEG is not private review inventory.
+            pending=store.stage(recipe,5000);negative(pending.negative(),1);
+            assertEquals(fresh.id,store.latestCommitted(Darkroom.NEVER).id);
+            assertFalse(fresh.thumb().exists());
+            Bitmap preview=store.recentThumbnail(fresh,Darkroom.NEVER);
+            try {
+                assertTrue(Math.max(preview.getWidth(),preview.getHeight())<=288);
+                int count=0;for(int n:ProofPixels.distribution(preview))count+=n;assertTrue(count>1);
+            }finally{preview.recycle();}
+            assertFalse("Optional reader never creates a cache or index on launch",fresh.thumb().exists());
+
+            // An unexpected color cache must not produce a colored fake recent proof or be rewritten.
+            negative(fresh.thumb(),1);byte[] malformed=digest(fresh.thumb());
+            Bitmap fallback=store.recentThumbnail(fresh,Darkroom.NEVER);
+            try {ProofPixels.distribution(fallback);}
+            finally{fallback.recycle();}
+            assertArrayEquals(malformed,digest(fresh.thumb()));
+            store.remove(fresh);
+            try{store.recentThumbnail(fresh,Darkroom.NEVER);fail("Deleted thumbnail must not be readable");}
+            catch(IOException expected){assertFalse("Old read must not re-create removed folder",fresh.dir.exists());}
+            assertEquals(older.id,store.latestCommitted(Darkroom.NEVER).id);
+        }finally{
+            if(pending!=null)store.abort(pending);
+            ExposureStore.discard(c.getNoBackupFilesDir());
+        }
+    }
     @Test public void cancelThenPublishThenRemovePrivateNegative() throws Exception {
         Context c=isolated();ExposureStore s=new ExposureStore(c);PrintPublisher publisher=new PrintPublisher(c);Uri uri=null;
         ContentResolver resolver=c.getContentResolver();Recipe original=new Recipe(0,0,0,452);

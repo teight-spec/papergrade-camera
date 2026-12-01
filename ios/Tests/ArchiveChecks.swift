@@ -495,6 +495,172 @@ private func runTonalGoldenChecks() throws {
     print("PASS  oriented JPEG two actual proof rasters and sampled bins; old renders rejected; reference disables save; real card rendered including Dynamic Type")
 }
 
+@MainActor private func runCameraJourneyChecks() async throws {
+    let fm = FileManager.default
+    let base = fm.temporaryDirectory.appendingPathComponent("pg-journey-\(UUID().uuidString)", isDirectory: true)
+    defer { try? fm.removeItem(at: base) }
+    let archive = NegativeArchive(root: base)
+    let journey = StudioJourney(archive: archive)
+    try expect(journey.recent == nil && journey.emptyRecentDescription == "正在读取最近底片",
+               "an unfinished cold read was mislabeled as an empty collection")
+    await journey.refresh()
+    try expect(journey.isCamera && journey.recent == nil && journey.emptyRecentDescription == "还没有底片",
+               "known empty camera shows a fake recent entry")
+    let firstRecipe = Recipe(paper: 1, filter: 2, grain: 1), secondRecipe = Recipe(paper: 3, filter: 1, grain: 0)
+    try await archive.rememberFinder(firstRecipe)
+    let firstShot = ExposedImage(bytes: try sourceJPEG(width: 96, height: 64), recipe: firstRecipe, seed: 0xAEF)
+    let secondShot = ExposedImage(bytes: try sourceJPEG(width: 112, height: 78, orientation: 1), recipe: secondRecipe, seed: 0xBAD)
+    guard let firstTicket = journey.beginExposure() else { throw CheckError.fail("could not invoke the first camera capture") }
+    try expect(journey.recent == nil && journey.thumbnailRequest == nil && journey.exposure.busy,
+               "a frame or ID escaped before real persistence")
+    guard let first = await journey.commit(firstShot, for: firstTicket), let beforeThumb = journey.thumbnailRequest else {
+        throw CheckError.fail("first actual JPEG did not commit")
+    }
+    let staleIndex = journey.beginInventory()
+    let once = try await archive.inventory()
+    let oldThumb = try await archive.recentThumbnail(beforeThumb)
+    try expect(journey.isCamera && journey.recent?.negative == first && journey.recent?.image == nil &&
+               !journey.exposure.busy && once.negatives.count == 1, "first commit navigated or published a fabricated thumbnail")
+    _ = await journey.commit(firstShot, for: firstTicket) // duplicate callback must not make another exposure
+    guard let secondTicket = journey.beginExposure() else { throw CheckError.fail("could not take another picture on the same camera") }
+    try expect(journey.isCamera && journey.recent?.negative.id == first.id && !journey.openRecent(first.id),
+               "second pending commit replaced the most recent durable entry early")
+    guard let second = await journey.commit(secondShot, for: secondTicket), let latestThumb = journey.thumbnailRequest else {
+        throw CheckError.fail("second actual JPEG did not commit")
+    }
+    try expect(first.id != second.id && second.recipe == secondRecipe && journey.isCamera && !journey.exposure.busy,
+               "two captures did not yield distinct durable records on the same screen")
+    try expect(!journey.acceptInventory(once, for: staleIndex) && !journey.acceptThumbnail(oldThumb, for: beforeThumb) &&
+               journey.recent?.negative == second && journey.recent?.image == nil,
+               "older index or delayed thumbnail replaced second durable capture")
+    await journey.loadThumbnail(latestThumb)
+    guard let newTile = journey.recent, let actualTile = newTile.image else { throw CheckError.fail("newest real thumbnail did not publish") }
+    let firstPath = base.appendingPathComponent(first.id.uuidString).appendingPathComponent("negative.jpg")
+    let secondPath = base.appendingPathComponent(second.id.uuidString).appendingPathComponent("negative.jpg")
+    let proofURL = base.appendingPathComponent(second.id.uuidString).appendingPathComponent("proof-\(second.thumbnail.uuidString).jpg")
+    try expect(try Data(contentsOf: firstPath) == firstShot.bytes && Data(contentsOf: secondPath) == secondShot.bytes,
+               "capture continuity resized or overwrote the original JPEG")
+    try expect(try rgbBytes(actualTile) == rgbBytes(Darkroom.decode(at: proofURL, maximumSide: NegativeArchive.proofSide)) &&
+               max(actualTile.width, actualTile.height) <= NegativeArchive.proofSide, "recent tile did not use the actual bounded archive derivative")
+    try checkCameraJourneyLayout(newTile)
+
+    try expect(!journey.openRecent(first.id) && journey.openRecent(second.id), "a stale tap opened the wrong recent UUID")
+    guard case let .printRoom(fromCamera) = journey.route else { throw CheckError.fail("one tap did not open actual PrintRoom route") }
+    try expect(fromCamera.negative == second && fromCamera.origin == .camera && fromCamera.origin.backTitle == "回照相机",
+               "recent route used wrong record, recipe, or return label")
+    let proof = try await archive.preview(fromCamera.negative.id, recipe: fromCamera.negative.recipe, compare: false)
+    try expect(proof.positive.width == 112 && proof.positive.height == 78, "review did not open the actual second image")
+    let printEdit = Recipe(paper: 2, filter: 3, grain: 2)
+    let updated = try await archive.remember(second.id, recipe: printEdit)
+    try expect(!journey.finish(fromCamera, with: first) && journey.finish(fromCamera, with: updated) &&
+               journey.isCamera && journey.recent?.negative == updated && journey.recent?.image == nil,
+               "return route or updated proof identity is incorrect")
+    guard let missingThumb = journey.thumbnailRequest else { throw CheckError.fail("new proof was not requested") }
+    let newProofURL = base.appendingPathComponent(second.id.uuidString).appendingPathComponent("proof-\(updated.thumbnail.uuidString).jpg")
+    try fm.removeItem(at: newProofURL) // generated scratch archive only
+    await journey.loadThumbnail(missingThumb)
+    try expect(!fm.fileExists(atPath: newProofURL.path) && journey.recent?.image == nil &&
+               journey.recent?.negative.number == updated.number && journey.thumbnailRequest == nil,
+               "missing optional thumbnail rebuilt a source or removed the real short-ID fallback")
+    try expect(journey.openRecent(updated.id), "record with no thumbnail could not be reopened")
+    guard case let .printRoom(revisit) = journey.route else { throw CheckError.fail("reopen did not activate review") }
+    try expect(revisit.negative.recipe == printEdit && !journey.finish(fromCamera, with: updated) &&
+               journey.finish(revisit, with: updated) && journey.isCamera, "a prior visit closed a new visit of the same ID")
+
+    let junk = Data("broken synthetic proof".utf8)
+    try junk.write(to: newProofURL)
+    if let request = journey.thumbnailRequest { await journey.loadThumbnail(request) }
+    try expect(try Data(contentsOf: newProofURL) == junk && journey.recent?.image == nil,
+               "recent read repaired or rendered a damaged optional thumbnail")
+    guard let failed = journey.beginExposure() else { throw CheckError.fail("camera did not release busy state") }
+    journey.exposureFailed(failed, detail: "测试中的相机不可用")
+    try expect(journey.recent?.negative.id == second.id && !journey.exposure.busy, "sensor failure lost the latest record")
+    journey.openSheet()
+    try expect(journey.route == .sheet && journey.openFromSheet(first.id), "sheet requires camera success or failed to open the previous card")
+    guard case let .printRoom(fromSheet) = journey.route else { throw CheckError.fail("sheet did not open review") }
+    try expect(fromSheet.origin == .sheet && fromSheet.origin.backTitle == "收好，回印样" &&
+               fromSheet.negative.recipe == firstRecipe && journey.finish(fromSheet, with: first) && journey.route == .sheet,
+               "sheet and recent review routes were conflated")
+
+    let reopenedArchive = NegativeArchive(root: base)
+    let reopened = StudioJourney(archive: reopenedArchive)
+    await reopened.refresh()
+    try expect(reopened.recent?.negative == updated && reopened.negatives.map(\.id) == [second.id, first.id],
+               "cold read lost or chose the wrong durable negative")
+    guard let oldCameraRequest = reopened.thumbnailRequest else { throw CheckError.fail("reopened camera did not request its recent thumbnail") }
+    reopened.openSheet()
+    let beforeDelete = reopened.beginInventory()
+    let oldIndex = try await reopenedArchive.inventory()
+    try await reopened.remove(second.id)
+    reopened.backFromSheet()
+    try expect(!reopened.acceptInventory(oldIndex, for: beforeDelete) && !reopened.acceptThumbnail(actualTile, for: oldCameraRequest) &&
+               reopened.recent?.negative.id == first.id && !fm.fileExists(atPath: secondPath.path),
+               "delayed work resurrected a deleted thumbnail or discarded the surviving record")
+    let printDir = base.appendingPathComponent(".papergrade-prints", isDirectory: true)
+    let exports = (try? fm.contentsOfDirectory(atPath: printDir.path)) ?? []
+    let surviving = try Data(contentsOf: firstPath)
+    let finder = try await reopenedArchive.finderPreferences()
+    try expect(exports.isEmpty && surviving == firstShot.bytes && finder == firstRecipe,
+               "capture/recent/print review wrote an export, replaced the original, or altered finder preferences")
+    print("PASS  two actual durable JPEG captures stay on camera; one-tap print uses exact committed ID/origin; stale/corrupt/reopened/deleted work is safe; zero prints")
+}
+
+private struct CameraJourneyLayoutFixture: View {
+    let recent: RecentNegative?
+    var body: some View {
+        CameraPortrait(
+            heading: CameraHeader(count: recent == nil ? 0 : 2, busy: false, openSheet: {}),
+            finder: Color(red: 0, green: 0, blue: 1).frame(idealHeight: 1900, maxHeight: .infinity),
+            station: VStack(spacing: 11) {
+                Color.gray.frame(height: 44)
+                Color.gray.frame(height: 44)
+                Color.gray.frame(height: 1)
+                CameraShutterRow(
+                    recent: CameraRecentButton(recent: recent, emptyDescription: "还没有底片", busy: false, openRecent: { _ in }),
+                    settings: CameraRecipeLabel(), canShoot: true, shutter: {})
+            },
+            fallback: Color.red)
+            .background(Ink.black)
+    }
+}
+
+@MainActor private func checkCameraJourneyLayout(_ actualRecent: RecentNegative) throws {
+    for (width,height) in [(320,570), (390,742)] {
+        var centers = [CGFloat]()
+        for recent: RecentNegative? in [nil, actualRecent] {
+            let renderer = ImageRenderer(content: CameraJourneyLayoutFixture(recent: recent)
+                .frame(width: CGFloat(width), height: CGFloat(height)))
+            renderer.scale = 1
+            guard let image = renderer.cgImage, image.width == width, image.height == height else {
+                throw CheckError.fail("actual new camera station did not render")
+            }
+            let pixels = try rgbBytes(image)
+            func code(_ x: Int, _ y: Int, _ c: Int) -> Int { Int(pixels[(y*width+x)*4+c]) }
+            func paper(_ x: Int, _ y: Int) -> Bool { code(x,y,0)>168 && code(x,y,1)>163 && code(x,y,2)>150 }
+            let x = width/2
+            let rows = (height-100..<height).filter { paper(x,$0) }
+            guard let top = rows.first, let bottom = rows.last else { throw CheckError.fail("shutter missing in production row") }
+            let inset = height-1-bottom, span = bottom-top+1, middle = (top+bottom)/2
+            try expect((8...22).contains(inset) && (74...76).contains(span),
+                       "\(width)×\(height) actual shutter clips or floats: \(span)pt, inset \(inset)pt")
+            let columns = (x-42...x+42).filter { paper($0,middle) }
+            guard let left = columns.first, let right = columns.last else { throw CheckError.fail("shutter ring width missing") }
+            let midpoint = CGFloat(left+right+1)/2
+            try expect(abs(midpoint-CGFloat(width)/2) <= 1, "latest proof made the shutter row asymmetrical")
+            centers.append(midpoint)
+            let redRegistration = (height-100..<height).contains { y in
+                (18..<74).contains { px in
+                    let r = code(px,y,0), g = code(px,y,1), b = code(px,y,2)
+                    return r > 140 && r > g+45 && r > b+45
+                }
+            }
+            try expect(redRegistration == (recent != nil), "empty recent has a false photo indicator or real proof did not render")
+        }
+        try expect(centers[0] == centers[1], "recent data caused the shutter to move in the same viewport")
+    }
+    print("PASS  actual header, recent tile, recipe label and 76pt shutter render at 320×570/390×742, same center and ≈12pt lower inset")
+}
+
 // Deliberately huge intrinsic finder plus simple geometric chrome. Use the actual
 // CameraPortrait (ViewThatFits, insets, and layout), never another implementation.
 private struct CameraLayoutFixture: View {
@@ -546,6 +712,7 @@ private struct CameraLayoutFixture: View {
 final class ArchiveIntegrationTests: XCTestCase {
     func testDurableNonDestructiveCameraPrintPipeline() async throws { try await runArchiveChecks() }
     func testPortraitShutterStaysPinnedAndUnclipped() async throws { try await runCameraLayoutChecks() }
+    func testCameraStaysReadyAcrossDurableCapturesAndReturnsByOrigin() async throws { try await runCameraJourneyChecks() }
     func testTonalProofMatchesSharedGoldenBins() throws { try runTonalGoldenChecks() }
     func testTonalPreviewUsesPairedBitmapsAndRejectsStaleGenerations() async throws { try await runTonalPreviewChecks() }
     func testFinderExpiresAndRecoversWithoutSessionInterruption() async throws { try await runFinderChecks() }
@@ -640,6 +807,7 @@ final class ArchiveIntegrationTests: XCTestCase {
         try runCameraLayoutChecks()
         try runTonalGoldenChecks()
         try await runTonalPreviewChecks()
+        try await runCameraJourneyChecks()
     }
 }
 #endif

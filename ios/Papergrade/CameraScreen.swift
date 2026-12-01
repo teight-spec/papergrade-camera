@@ -4,8 +4,14 @@ import UIKit
 struct CameraScreen: View {
     @ObservedObject var rig: CaptureRig
     @Binding var recipe: Recipe
-    let count: Int, archiving: Bool
-    let openSheet: () -> Void, shutter: () -> Void
+    let count: Int
+    let exposure: ExposurePhase
+    let recent: RecentNegative?
+    let emptyRecent: String
+    let openSheet: () -> Void
+    let openRecent: (UUID) -> Void
+    let shutter: () -> Void
+    private var archiving: Bool { exposure.busy }
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -44,7 +50,7 @@ struct CameraScreen: View {
     }
 
     private var heading: some View {
-        Masthead(title: "照相机")
+        CameraHeader(count: count, busy: archiving, openSheet: openSheet)
     }
     private var finder: some View {
         ZStack {
@@ -52,18 +58,18 @@ struct CameraScreen: View {
             FinderGlass(feed: rig.feed, mode: rig.mode, canMeter: meterEnabled,
                         retry: { rig.setPresenting(true, force: true) }, center: rig.centerMeter,
                         tapped: rig.tapMeter)
-            if archiving {
-                VStack(spacing: 7) { ProgressView().tint(Ink.paper); Text("底片入册中").font(.subheadline) }
-                    .padding(16).background(Ink.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 5))
-                    .foregroundStyle(Ink.paper)
-            }
         }
         .overlay { Rectangle().strokeBorder(Color.white.opacity(0.18), lineWidth: 1) }
     }
     private var station: some View {
         VStack(spacing: 11) {
             HStack {
-                if rig.differentFrameRatio && rig.mode == .ready {
+                if let status = exposure.text {
+                    HStack(spacing: 6) {
+                        if archiving { ProgressView().controlSize(.small).tint(Ink.secondary).accessibilityHidden(true) }
+                        Text(status).font(.caption).foregroundStyle(Ink.secondary)
+                    }.accessibilityElement(children: .combine)
+                } else if rig.differentFrameRatio && rig.mode == .ready {
                     Text("取景与底片比例不同，底片保留完整画面").font(.caption).foregroundStyle(Ink.secondary)
                 } else {
                     Text("\(Recipe.filters[recipe.filter]) · \(recipe.grain == 0 ? "无颗粒" : Recipe.grains[recipe.grain])")
@@ -93,38 +99,27 @@ struct CameraScreen: View {
             ChoiceRail(title: "相纸", values: Recipe.papers, selection: recipe.paper, light: false) { recipe.paper = $0 }
                 .disabled(archiving)
             Rectangle().fill(Ink.secondary.opacity(0.26)).frame(height: 1)
-            HStack {
-                ToolButton(symbol: "square.grid.2x2", label: "接触印样", action: openSheet)
-                    .accessibilityValue("\(count) 张底片").disabled(archiving)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Button(action: shutter) {
-                    ZStack {
-                        Circle().strokeBorder(Ink.paper, lineWidth: 1.5).frame(width: 76, height: 76)
-                        Circle().fill(Ink.paper).frame(width: 61, height: 61)
-                        Circle().strokeBorder(Ink.black.opacity(0.16), lineWidth: 1).frame(width: 58, height: 58)
-                    }.opacity(canShoot ? 1 : 0.38)
-                }.buttonStyle(.plain).disabled(!canShoot)
-                    .accessibilityLabel("快门，拍摄底片").accessibilityHint("拍摄并打开冲印台。彩色底片只保存在本机。")
-                Menu {
-                    if rig.canCenter {
-                        Button { rig.centerMeter() } label: { Label("重新以中央为准", systemImage: "scope") }
-                            .disabled(!meterEnabled)
-                    }
-                    Section("滤镜") { ForEach(Recipe.filters.indices, id: \.self) { i in
-                        Button { recipe.filter = i } label: { if i == recipe.filter { Label(Recipe.filters[i], systemImage: "checkmark") } else { Text(Recipe.filters[i]) } }
-                    } }
-                    Section("颗粒") { ForEach(Recipe.grains.indices, id: \.self) { i in
-                        Button { recipe.grain = i } label: { if i == recipe.grain { Label(Recipe.grains[i], systemImage: "checkmark") } else { Text(Recipe.grains[i]) } }
-                    } }
-                } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: "slider.horizontal.3").font(.title3)
-                        Text("调配").font(.caption)
-                    }.frame(minWidth: 52, minHeight: 48).foregroundStyle(Ink.paper)
-                }.disabled(archiving).accessibilityLabel("调配滤镜与颗粒").accessibilityValue("\(Recipe.filters[recipe.filter])，\(Recipe.grains[recipe.grain])")
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }.padding(.vertical, 2)
+            CameraShutterRow(
+                recent: CameraRecentButton(recent: recent, emptyDescription: emptyRecent, busy: archiving, openRecent: openRecent),
+                settings: settings, canShoot: canShoot, shutter: shutter)
         }
+    }
+
+    private var settings: some View {
+        Menu {
+            if rig.canCenter {
+                Button { rig.centerMeter() } label: { Label("重新以中央为准", systemImage: "scope") }
+                    .disabled(!meterEnabled)
+            }
+            Section("滤镜") { ForEach(Recipe.filters.indices, id: \.self) { i in
+                Button { recipe.filter = i } label: { if i == recipe.filter { Label(Recipe.filters[i], systemImage: "checkmark") } else { Text(Recipe.filters[i]) } }
+            } }
+            Section("颗粒") { ForEach(Recipe.grains.indices, id: \.self) { i in
+                Button { recipe.grain = i } label: { if i == recipe.grain { Label(Recipe.grains[i], systemImage: "checkmark") } else { Text(Recipe.grains[i]) } }
+            } }
+        } label: { CameraRecipeLabel()
+        }.disabled(archiving).accessibilityIdentifier("camera.recipe")
+            .accessibilityLabel("配方，调配滤镜与颗粒").accessibilityValue("\(Recipe.filters[recipe.filter])，\(Recipe.grains[recipe.grain])")
     }
     private func evLabel(_ value: Float) -> String {
         if abs(value) < 0.005 { return "0 EV" }

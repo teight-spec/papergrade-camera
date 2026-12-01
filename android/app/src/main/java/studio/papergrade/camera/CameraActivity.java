@@ -31,6 +31,9 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     // The private-store queue must survive a configuration change while a JPEG callback is pending.
     private static final ExecutorService DISK=Executors.newSingleThreadExecutor();
     private static final ExecutorService PUBLISH=Executors.newSingleThreadExecutor();
+    // Main-thread listeners, held only for the lifetime of each Activity. Archive changes can
+    // outlive the old shutter generation; they carry no view/readiness callback across it.
+    private static final Set<CameraActivity> ARCHIVE_READERS=new LinkedHashSet<>();
     private final ExecutorService proofs=Executors.newSingleThreadExecutor();
     private final Random seeds=new Random();
     private final Handler main=new Handler(Looper.getMainLooper());
@@ -42,6 +45,14 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     private TextView cameraStatus,evValue;
     private LinearLayout evGroup;private Button evMinus,evPlus;
     private Button contactButton,settingsButton;
+    private StudioUi.RecentTile recentTile;
+    private final RecentSlot<ExposureStore.Shot> recent=new RecentSlot<>(s->s.id);
+    private Future<?> recentReadJob,recentThumbJob;
+    private Bitmap recentThumb;
+    private String thumbFor;
+    private volatile int recentThumbGeneration;
+    private boolean thumbFailed,archiveReady;
+    private int openGeneration,printOrigin=SHEET;
     private final Button[] cameraPapers=new Button[4];
     private ExposureStore store;private PrintPublisher publisher;private CameraRig rig;
     private SharedPreferences prefs;private ActivityResultLauncher<String> permission;
@@ -89,12 +100,25 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
             @Override public void handleOnBackPressed(){back();}
         };
         getOnBackPressedDispatcher().addCallback(this,inAppBack);
-        DISK.execute(()->{try {store.init();}catch(IOException ignored){/* Next real operation reports it. */}});
+        ARCHIVE_READERS.add(this);
+        DISK.execute(()->{
+            boolean failure=false;
+            try{store.init();}catch(IOException|RuntimeException ignored){failure=true;}
+            final boolean error=failure;
+            main.post(()->{
+                if(!alive())return;
+                archiveReady=!error;
+                if(error && recent.needsRead())recent.deliver(recent.beginRead(),null,true);
+                restoreRecent();refreshRecent();
+            });
+        });
         PUBLISH.execute(()->publisher.recover());
         if(saved!=null && saved.getInt("screen",CAMERA)!=CAMERA) {
             String id=saved.getString("shot");
-            sheet();
-            if(saved.getInt("screen")==PRINT && id!=null)openById(id);
+            int origin=saved.getInt("printOrigin",SHEET)==CAMERA?CAMERA:SHEET;
+            boolean reviewing=saved.getInt("screen")==PRINT && id!=null;
+            sheet(); // Restore print without briefly opening the camera/sensor.
+            if(reviewing)openById(id,SHEET,origin,false);
         }else camera();
     }
     private void configureInsets() {
@@ -110,19 +134,26 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
             return insets;
         });
     }
-    @Override protected void onResume(){super.onResume();resumed=true;if(screen==CAMERA)startOrExplain();}
+    @Override protected void onResume(){
+        super.onResume();resumed=true;
+        if(screen==CAMERA){restoreRecent();startOrExplain();}
+    }
     @Override protected void onPause(){
-        resumed=false;capturing=false;rig.stop();updateBackRouting();super.onPause();
+        resumed=false;capturing=false;rig.stop();updateBackRouting();
+        if(screen==CAMERA){recent.stopRead();cancelRecentRead();cancelRecentThumb();}
+        super.onPause();
     }
     @Override protected void onDestroy(){
         if(cancelExport!=null)cancelExport.set(true);
         if(adapter!=null)adapter.active=false;
+        ARCHIVE_READERS.remove(this);cancelRecentRead();cancelRecentThumb();
         cancelProof();clearTone();developed=null;proofPlate=null;plate=null;
         rig.close();proofs.shutdownNow();super.onDestroy();
     }
     @Override protected void onSaveInstanceState(Bundle out){
         out.putInt("screen",screen);
         if(shot!=null)out.putString("shot",shot.id);
+        if(screen==PRINT)out.putInt("printOrigin",printOrigin);
         super.onSaveInstanceState(out);
     }
     @Override public void onConfigurationChanged(Configuration config) {
@@ -134,7 +165,9 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     private boolean on(int epoch,int which){return alive() && viewEpoch==epoch && screen==which;}
     private boolean wide(){return getResources().getConfiguration().screenWidthDp>getResources().getConfiguration().screenHeightDp;}
     private void startPage(int which,boolean light) {
-        viewEpoch++;if(adapter!=null){adapter.active=false;adapter=null;}
+        viewEpoch++;openGeneration++;if(adapter!=null){adapter.active=false;adapter=null;}
+        if(which!=CAMERA){recent.stopRead();cancelRecentRead();}
+        cancelRecentThumb();recentTile=null;
         boolean keepReference=which==PRINT && tonesOpen && referenceShown;
         cancelProof();clearTone();referenceShown=keepReference;rig.stop();screen=which;updateBackRouting();
         if(image!=null){image.setImageDrawable(null);image=null;}
@@ -156,11 +189,11 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
                     .setMessage("不会删除底片。还没有发布的成片将被丢弃。")
                     .setNegativeButton("继续保存",null).setPositiveButton("取消保存",(d,w)->{cancelExport.set(true);printMessage="正在取消…";refreshPrint();}).show();
         }else if(deleting || capturing){toast(capturing?"正在收好底片，请稍候。":"正在移除底片。");}
-        else if(screen==PRINT)sheet();else if(screen==SHEET)camera();else finish();
+        else if(screen==PRINT)returnFromPrint();else if(screen==SHEET)camera();else finish();
     }
     private void camera() {
         startPage(CAMERA,false);
-        ui.titleBar(page,"相机",null,null,false);
+        contactButton=ui.cameraBar(page,()->{if(!capturing)sheet();});
         boolean horizontal=wide();
         LinearLayout body=new LinearLayout(this);
         body.setOrientation(horizontal?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
@@ -188,12 +221,12 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
             if(i<3)papers.addView(ui.gap(0),ui.p(3,1));
         }
         LinearLayout bottom=ui.line();bottom.setGravity(Gravity.CENTER);
-        contactButton=ui.btn("底片",false,()->{if(!capturing)sheet();});
-        contactButton.setContentDescription("打开接触印样，查看本机底片");bottom.addView(contactButton,ui.flex());
+        recentTile=new StudioUi.RecentTile(ui,this::openRecent);
+        bottom.addView(recentTile,ui.flex());
         shutter=new StudioUi.Shutter(this,this::take);bottom.addView(shutter,ui.p(86,84));
         settingsButton=ui.btn("配方",false,this::cameraOptions);settingsButton.setContentDescription("调整镜头滤镜和颗粒");
         bottom.addView(settingsButton,ui.flex());controls.addView(bottom);
-        updateCameraControls();
+        restoreRecent();refreshRecent();updateCameraControls();
         if(resumed) startOrExplain();
     }
     private void startOrExplain() {
@@ -264,6 +297,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         if(shutter==null)return;
         boolean canUseFrame=rig.ready() && !capturing && resumed;
         ui.enabled(shutter,canUseFrame);ui.enabled(settingsButton,!capturing);ui.enabled(contactButton,!capturing);
+        refreshRecent();
         CameraRig.Bias bias=rig.bias();
         evGroup.setVisibility(bias==null?View.GONE:View.VISIBLE);
         if(bias!=null){
@@ -317,6 +351,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         if(capturing || screen!=CAMERA || !resumed)return;
         if(!rig.ready()){rig.refreshPreview();updateCameraControls();return;}
         long tappedAt=System.currentTimeMillis();
+        openGeneration++; // A new shutter tap takes precedence over an old async review request.
         capturing=true;rig.take(tappedAt);
         if(!capturing)return; // A lease may expire exactly between the enabled control and tap.
         shutter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
@@ -327,7 +362,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         if(!alive() || screen!=CAMERA)return;
         if(reflowAfterCapture){reflowAfterCapture=false;camera();}
         if(error!=null){cameraMessage(error);toast(error);updateCameraControls();return;}
-        cameraMessage("已收好一张底片  /  点「底片」印放");
+        cameraMessage("已收好底片 "+completed.shortId());
         live=live.reseed(seeds.nextInt());rig.setRecipe(live);updateCameraControls();
     }
     private void sheet() {
@@ -354,7 +389,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
                     grid.setHorizontalSpacing(ui.dp(8));grid.setVerticalSpacing(ui.dp(10));grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
                     grid.setClipToPadding(false);grid.setVerticalScrollBarEnabled(true);
                     adapter=new ContactAdapter(ui,store,DISK,list,tile);
-                    grid.setAdapter(adapter);grid.setOnItemClickListener((p,v,pos,id)->openById(list.get(pos).id));
+                    grid.setAdapter(adapter);grid.setOnItemClickListener((p,v,pos,id)->openById(list.get(pos).id,SHEET,false));
                     area.addView(grid,new FrameLayout.LayoutParams(MATCH,MATCH));
                 });
             } catch(IOException error){main.post(()->{if(on(epoch,SHEET)){
@@ -370,18 +405,98 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         Button act=ui.btn(action,true,tap);card.addView(act,ui.p(WRAP,WRAP));scroll.addView(card);
         area.addView(scroll,new FrameLayout.LayoutParams(MATCH,MATCH));
     }
-    private void openById(String id) {
-        final int epoch=viewEpoch;
+    private void cancelRecentRead(){
+        if(recentReadJob!=null){recentReadJob.cancel(true);recentReadJob=null;}
+    }
+    private void cancelRecentThumb(){
+        recentThumbGeneration++;
+        if(recentThumbJob!=null){recentThumbJob.cancel(true);recentThumbJob=null;}
+        recentThumb=null;thumbFor=null;thumbFailed=false;
+    }
+    private void restoreRecent(){
+        if(!resumed || !archiveReady || screen!=CAMERA || !recent.needsRead())return;
+        long ticket=recent.beginRead();
+        // One cancellable read-only streaming pass after archive recovery. No shutter work waits
+        // behind this enumeration, or behind thumbnail rendering on the proof executor.
+        recentReadJob=proofs.submit(()->{
+            ExposureStore.Shot candidate=null;boolean bad=false;
+            try{candidate=store.latestCommitted(()->false);}
+            catch(InterruptedIOException cancelled){return;}
+            catch(IOException|RuntimeException unreadable){bad=true;}
+            ExposureStore.Shot found=candidate;boolean error=bad;
+            main.post(()->{
+                if(!alive() || !recent.deliver(ticket,found,error))return;
+                recentReadJob=null;refreshRecent();
+            });
+        });
+    }
+    private void refreshRecent(){
+        if(screen!=CAMERA || recentTile==null || !alive())return;
+        ExposureStore.Shot candidate=recent.latest();
+        if(candidate==null){
+            recentTile.bind(null,null,false,recent.resolved(),recent.failed(),capturing);return;
+        }
+        if(resumed && !candidate.id.equals(thumbFor)){
+            cancelRecentThumb();thumbFor=candidate.id;
+            final int request=recentThumbGeneration,view=viewEpoch;
+            final long revision=recent.revision();
+            recentThumbJob=proofs.submit(()->{
+                Bitmap rendered=null;
+                try{rendered=store.recentThumbnail(candidate,()->recentThumbGeneration!=request);}
+                catch(InterruptedIOException cancelled){return;}
+                catch(IOException|RuntimeException|OutOfMemoryError ignored){/* The ID stays usable. */}
+                Bitmap image=rendered;
+                main.post(()->{
+                    if(!on(view,CAMERA) || request!=recentThumbGeneration || !recent.matches(revision,candidate.id)){
+                        if(image!=null)image.recycle();return;
+                    }
+                    recentThumbJob=null;recentThumb=image;thumbFailed=image==null;refreshRecent();
+                });
+            });
+        }
+        recentTile.bind(candidate,recentThumb,thumbFailed,true,false,capturing);
+    }
+    @Override public void archived(ExposureStore.Shot completed){
+        for(CameraActivity listener:new ArrayList<>(ARCHIVE_READERS)){
+            if(!listener.alive())continue;
+            listener.cancelRecentRead();
+            listener.recent.committed(completed);
+            listener.cancelRecentThumb();listener.refreshRecent();
+        }
+    }
+    private void archiveRemoved(String id){
+        for(CameraActivity listener:new ArrayList<>(ARCHIVE_READERS)){
+            if(!listener.alive() || !listener.recent.removed(id))continue;
+            listener.cancelRecentRead();listener.cancelRecentThumb();
+            listener.restoreRecent();listener.refreshRecent();
+        }
+    }
+    private void openRecent(){
+        ExposureStore.Shot latest=recent.latest();
+        if(!capturing && screen==CAMERA && latest!=null)openById(latest.id,CAMERA,true);
+    }
+    private void returnFromPrint(){if(printOrigin==CAMERA)camera();else sheet();}
+    private void openById(String id,int origin,boolean onlyRecent){openById(id,origin,origin,onlyRecent);}
+    private void openById(String id,int scope,int origin,boolean onlyRecent){
+        final int epoch=viewEpoch,request=++openGeneration;
+        final long revision=recent.revision();
         DISK.execute(()->{try{
             ExposureStore.Shot found=store.read(id);Recipe previous=store.printRecipe(found);
-            main.post(()->{if(on(epoch,SHEET)){
-                shot=found;lab=previous;exported=null;printMessage="";readFailed=false;print();
-            }});
-        }catch(IOException missing){main.post(()->{if(on(epoch,SHEET))toast("这张底片已不在本机。");});}});
+            main.post(()->{
+                if(!on(epoch,scope) || request!=openGeneration || capturing
+                        || (onlyRecent && !recent.matches(revision,id)))return;
+                shot=found;lab=previous;printOrigin=origin;exported=null;printMessage="";readFailed=false;print();
+            });
+        }catch(IOException missing){main.post(()->{
+            if(!on(epoch,scope) || request!=openGeneration || (onlyRecent && !recent.matches(revision,id)))return;
+            if(onlyRecent)archiveRemoved(id);
+            toast("这张底片已不在本机。");
+        });}});
     }
+    private String printIdentity(ExposureStore.Shot s){return "底片 "+s.shortId()+"\n"+ui.date(s.time);}
     private void print() {
         startPage(PRINT,true);
-        ui.titleBar(page,"印放台","印样",this::back,true);
+        ui.titleBar(page,"印放台",printOrigin==CAMERA?"相机":"印样",this::back,true);
         boolean horizontal=wide();
         LinearLayout body=new LinearLayout(this);body.setOrientation(horizontal?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
         page.addView(body,ui.weight(false));
@@ -399,7 +514,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         StudioUi.CappedScroll scroll=new StudioUi.CappedScroll(this,limit);
         body.addView(scroll,horizontal?ui.p(Math.max(255,Math.min(350,getResources().getConfiguration().screenWidthDp*44/100)),MATCH):ui.p(MATCH,WRAP));
         LinearLayout tools=ui.col();ui.pad(tools,12,6);scroll.addView(tools);
-        LinearLayout meta=ui.line();printMeta=ui.mono(ui.date(shot.time),12,SUB);meta.addView(printMeta,ui.flex());
+        LinearLayout meta=ui.line();printMeta=ui.mono(printIdentity(shot),12,SUB);meta.addView(printMeta,ui.flex());
         toneToggle=ui.btn("阶调",true,this::toggleTones);meta.addView(toneToggle,ui.p(WRAP,WRAP));
         tools.addView(meta,ui.p(MATCH,WRAP));
         tonePanel=new ToneProofPanel(ui,this::toggleReference,this::retryTones);
@@ -564,7 +679,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
                         for(int n=0;n<4;n++)stripImages[n].setImageBitmap(results.get(n+1));
                         stripId=s.id;stripRecipe=r;
                     }
-                    printMeta.setText(ui.date(s.time)+"   /   "+info.full.w+" × "+info.full.h);
+                    printMeta.setText(printIdentity(s)+"   /   "+info.full.w+" × "+info.full.h);
                     proofed=r;refreshPrint();requestTones();
                 });posted=true;
             }catch(InterruptedIOException cancelled){/* Stale render. */}
@@ -633,7 +748,15 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
                     deleting=true;cancelProof();clearTone();showProofImage();refreshPrint();
                     ExposureStore.Shot s=shot;
                     DISK.execute(()->{
-                        try{store.remove(s);ContactAdapter.evict(s.id);main.post(()->{if(alive()){deleting=false;sheet();toast("已移除本机底片。");}});}
+                        try{
+                            store.remove(s);ContactAdapter.evict(s.id);
+                            main.post(()->{
+                                archiveRemoved(s.id);
+                                if(alive() && screen==PRINT && shot==s){
+                                    deleting=false;returnFromPrint();toast("已移除本机底片。");
+                                }
+                            });
+                        }
                         catch(IOException failure){main.post(()->{if(alive()){deleting=false;printMessage="未能移除这张底片。";renderProof();}});}
                     });
                 }).show();

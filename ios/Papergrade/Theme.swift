@@ -1,36 +1,6 @@
 import SwiftUI
 import UIKit
 
-struct Masthead: View {
-    let title: String
-    var light = false
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 7) {
-                RoundedRectangle(cornerRadius: 1).fill(light ? Ink.darkRed : Ink.vermilion).frame(width: 11, height: 5)
-                Text("PAPERGRADE").font(.system(.caption2, design: .monospaced).weight(.semibold)).tracking(2)
-            }
-            Text(title).font(.system(.largeTitle, design: .serif).weight(.regular))
-        }
-        .foregroundStyle(light ? Ink.black : Ink.paper)
-        .accessibilityElement(children: .ignore).accessibilityLabel("纸阶，\(title)").accessibilityAddTraits(.isHeader)
-    }
-}
-
-struct ToolButton: View {
-    let symbol: String, label: String
-    var light = false
-    var action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: symbol).font(.title3)
-                Text(label).font(.caption)
-            }.frame(minWidth: 52, minHeight: 48)
-        }.buttonStyle(.plain).foregroundStyle(light ? Ink.black : Ink.paper).accessibilityLabel(label)
-    }
-}
-
 struct ChoiceRail: View {
     let title: String
     let values: [String]

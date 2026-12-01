@@ -66,6 +66,7 @@ xcrun xcresulttool get test-results tests --path "$tmp/Native.xcresult" > "$tmp/
 python3 scripts/verify-apple-tests.py "$tmp/tests.json" \
   testCommitsOneGeneratedPrintWithAddOnlyPhotos \
   testPortraitShutterStaysPinnedAndUnclipped \
+  testCameraStaysReadyAcrossDurableCapturesAndReturnsByOrigin \
   testTonalProofMatchesSharedGoldenBins \
   testTonalPreviewUsesPairedBitmapsAndRejectsStaleGenerations
 python3 ios/Tests/simulator_photo_readback.py verify "$id" "$bundle" "$tmp/photos-before.json"

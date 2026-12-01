@@ -8,6 +8,10 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Locale;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -16,31 +20,32 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Directory publication is a same-volume rename. No filenames or mutable index in shared storage. */
 final class ExposureStore {
+    static final int THUMB_EDGE=288;
     private final File root;
     private static final AtomicBoolean SWEPT = new AtomicBoolean();
     ExposureStore(Context c) {root=new File(c.getNoBackupFilesDir(),"exposures-v1");}
     static final class Shot {
         final String id; final File dir; final long time; final Recipe recipe;
         Shot(String id,File dir,long time,Recipe recipe) {this.id=id;this.dir=dir;this.time=time;this.recipe=recipe;}
+        String shortId(){return id.substring(0,6).toUpperCase(Locale.ROOT);}
         File negative(){return new File(dir,"negative.jpg");}
         File thumb(){return new File(dir,"contact.jpg");}
     }
     void init() throws IOException {
         if(!root.isDirectory() && !root.mkdirs()) throw new IOException("无法创建本地底片夹");
         if(!SWEPT.compareAndSet(false,true)) return;
-        File[] files=root.listFiles();
-        if(files==null) throw new IOException("无法读取本地底片夹");
-        for(File f:files) {
-            if(f.getName().startsWith(".trash-")) discard(f);
-            if(f.getName().startsWith(".writing-")) {
-                String id=f.getName().substring(".writing-".length());
-                if(valid(id) && new File(f,"captured.ok").isFile()) {
-                    File to=new File(root,id);
-                    if(!to.exists()) {
-                        // If recovery itself fails, retain the marked exposure for a future launch.
-                        f.renameTo(to);
-                    } else discard(f);
-                } else discard(f);
+        try(DirectoryStream<Path> paths=Files.newDirectoryStream(root.toPath())){
+            for(Path entry:paths) {
+                File f=entry.toFile();String name=f.getName();
+                if(name.startsWith(".trash-"))discard(f);
+                if(name.startsWith(".writing-")){
+                    String id=name.substring(".writing-".length());
+                    if(valid(id) && new File(f,"captured.ok").isFile()){
+                        File to=new File(root,id);
+                        // If recovery fails, retain the marked exposure for a future launch.
+                        if(!to.exists())f.renameTo(to);else discard(f);
+                    }else discard(f);
+                }
             }
         }
     }
@@ -76,12 +81,44 @@ final class ExposureStore {
         all.sort(Comparator.comparingLong((Shot s)->s.time).reversed().thenComparing(s->s.id));
         return all;
     }
-    Shot read(String id) throws IOException {
+    /** Run only after the serial init/recovery barrier. Stream names in constant memory, inspect
+     * metadata, and instantiate one recipe. Never decode/write an image or sort a whole gallery. */
+    Shot latestCommitted(Darkroom.Cancel cancel) throws IOException {
+        String winner=null;
+        long published=Long.MIN_VALUE,tapped=Long.MIN_VALUE;
+        try(DirectoryStream<Path> paths=Files.newDirectoryStream(root.toPath())){
+            for(Path entry:paths){
+                Darkroom.check(cancel);
+                File candidate=entry.toFile();
+                String id=candidate.getName();
+                if(!valid(id) || !candidate.isDirectory())continue;
+                File jpeg=new File(candidate,"negative.jpg");
+                if(!jpeg.isFile() || jpeg.length()==0)continue;
+                File marker=new File(candidate,"captured.ok");
+                boolean marked=marker.isFile();
+                long order=marked?marker.lastModified():Long.MIN_VALUE;
+                if(marked && winner!=null && order<published)continue;
+                long date;
+                try{date=readOnlyJson(new File(candidate,"capture.json")).getLong("time");}
+                catch(IOException|JSONException damagedRecipe){date=jpeg.lastModified();}
+                if(!marked)order=date;
+                if(winner==null || order>published || (order==published &&
+                        (date>tapped || (date==tapped && id.compareTo(winner)<0)))){
+                    winner=id;published=order;tapped=date;
+                }
+            }
+        }
+        Darkroom.check(cancel);
+        return winner==null?null:read(winner,true);
+    }
+    Shot read(String id) throws IOException {return read(id,false);}
+    private Shot read(String id,boolean strictlyReadOnly) throws IOException {
         if(!valid(id)) throw new IOException("无效底片编号");
         File dir=new File(root,id);
         if(!dir.isDirectory()) throw new IOException("底片不在此设备上");
         try {
-            JSONObject j=json(new File(dir,"capture.json"));
+            File meta=new File(dir,"capture.json");
+            JSONObject j=strictlyReadOnly?readOnlyJson(meta):json(meta);
             return new Shot(id,dir,j.getLong("time"),recipe(j));
         } catch(IOException|JSONException corrupt) {
             // Keep a damaged entry accessible and deletable; never delete a user's negative on read.
@@ -102,13 +139,19 @@ final class ExposureStore {
     }
     private static JSONObject json(File f) throws IOException,JSONException {
         AtomicFile safe=new AtomicFile(f);
-        try(InputStream in=safe.openRead()){
-            byte[] buf=new byte[1024];
-            ByteArrayOutputStream text=new ByteArrayOutputStream();
-            int n;
-            while((n=in.read(buf))!=-1) {if(text.size()+n>8192) throw new IOException("配方过大");text.write(buf,0,n);}
-            return new JSONObject(new String(text.toByteArray(),StandardCharsets.UTF_8));
+        try(InputStream in=safe.openRead()){return jsonBytes(in);}
+    }
+    private static JSONObject readOnlyJson(File f) throws IOException,JSONException {
+        // AtomicFile.openRead may repair legacy .bak/.new names. The optional reader never writes.
+        try(InputStream in=new FileInputStream(f)){return jsonBytes(in);}
+    }
+    private static JSONObject jsonBytes(InputStream in) throws IOException,JSONException {
+        byte[] buf=new byte[1024];ByteArrayOutputStream text=new ByteArrayOutputStream();int n;
+        while((n=in.read(buf))!=-1){
+            if(text.size()+n>8192)throw new IOException("配方过大");
+            text.write(buf,0,n);
         }
+        return new JSONObject(new String(text.toByteArray(),StandardCharsets.UTF_8));
     }
     private static void writeRecipe(File f,Recipe r,long time) throws IOException {
         JSONObject j=new JSONObject();
@@ -118,18 +161,48 @@ final class ExposureStore {
         try {out.write(j.toString().getBytes(StandardCharsets.UTF_8));safe.finishWrite(out);}
         catch(IOException failure){safe.failWrite(out);throw failure;}
     }
+    /** Optional camera recent reader: bounded, and does not write/recreate paths while a delete
+     * is running on the archive queue. A missing/bad old cache falls back to a bounded real proof. */
+    Bitmap recentThumbnail(Shot shot,Darkroom.Cancel cancel) throws IOException {
+        Darkroom.check(cancel);
+        Bitmap cached=cachedThumbnail(shot);
+        if(cached!=null){
+            try{Darkroom.check(cancel);return cached;}
+            catch(InterruptedIOException interrupted){cached.recycle();throw interrupted;}
+        }
+        return new Darkroom.Source(shot.negative()).preview(THUMB_EDGE,shot.recipe,cancel);
+    }
+    private Bitmap cachedThumbnail(Shot shot) {
+        String path=shot.thumb().getAbsolutePath();
+        BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+        BitmapFactory.decodeFile(path,bounds);
+        if(!"image/jpeg".equals(bounds.outMimeType) || bounds.outWidth<=0 || bounds.outHeight<=0
+                || Math.max(bounds.outWidth,bounds.outHeight)>THUMB_EDGE)return null;
+        Bitmap image=BitmapFactory.decodeFile(path,Darkroom.colors());
+        if(image==null)return null;
+        int w=image.getWidth(),h=image.getHeight();
+        if(Math.max(w,h)>THUMB_EDGE){image.recycle();return null;}
+        int[] row=new int[w];
+        for(int y=0;y<h;y++){
+            image.getPixels(row,0,w,0,y,w,1);
+            for(int p:row)if(p!=(0xff000000|(p&255)*0x010101)){
+                image.recycle();return null;
+            }
+        }
+        return image;
+    }
     Bitmap thumbnail(Shot shot) throws IOException {
-        Bitmap cached=BitmapFactory.decodeFile(shot.thumb().getAbsolutePath());
-        if(cached!=null) return cached;
-        Bitmap b=new Darkroom.Source(shot.negative()).preview(288,shot.recipe,Darkroom.NEVER);
-        // Thumbnail loss never damages the original or prevents opening it.
+        Bitmap cached=cachedThumbnail(shot);
+        if(cached!=null)return cached;
+        Bitmap b=new Darkroom.Source(shot.negative()).preview(THUMB_EDGE,shot.recipe,Darkroom.NEVER);
+        // Only the serial archive caller writes the existing optional contact cache.
         AtomicFile safe=new AtomicFile(shot.thumb());
         FileOutputStream out=null;
         try {
             out=safe.startWrite();
-            if(!b.compress(Bitmap.CompressFormat.JPEG,86,out)) throw new IOException("印样写入失败");
+            if(!b.compress(Bitmap.CompressFormat.JPEG,86,out))throw new IOException("印样写入失败");
             safe.finishWrite(out);
-        } catch(IOException e){if(out!=null)safe.failWrite(out);}
+        }catch(IOException e){if(out!=null)safe.failWrite(out);}
         return b;
     }
     void remove(Shot shot) throws IOException {

@@ -23,6 +23,10 @@ struct Negative: Identifiable, Codable, Hashable {
     var recipe: Recipe
     var thumbnail: UUID
     var number: String { String(id.uuidString.prefix(6)) }
+    static func newer(_ a: Negative, _ b: Negative) -> Bool {
+        if a.date != b.date { return a.date > b.date }
+        return a.id.uuidString < b.id.uuidString
+    }
 }
 
 struct Inventory {
@@ -46,10 +50,24 @@ enum StudioError: LocalizedError {
     }
 }
 
+// One optional proof reader, not another capture render queue. Declining an
+// obsolete request before decode saves work, and the archive can commit while
+// this tiny, already-generated file is read.
+private actor RecentProofReader {
+    func read(_ url: URL, maximumSide: Int) throws -> CGImage {
+        try Task.checkCancellation()
+        let image = try Darkroom.decode(at: url, maximumSide: maximumSide)
+        try Task.checkCancellation()
+        return image
+    }
+}
+
 // All archive/preview/export work is serialized here; at most one large still is decoded at a time.
 // One directory per negative, no global database. A failed write can never replace a source image.
 actor NegativeArchive {
     static let shared = NegativeArchive()
+    static let proofSide = 352
+    private let recentProofs = RecentProofReader()
     private let fm = FileManager.default
     private let rootOverride: URL?
     private var activePrints = [String:URL]()
@@ -110,14 +128,16 @@ actor NegativeArchive {
     }
 
     func inventory() throws -> Inventory {
+        try Task.checkCancellation()
         var negatives: [Negative] = [], unreadable = 0
         let entries = try fm.contentsOfDirectory(at: root(), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
         for entry in entries {
+            try Task.checkCancellation()
             guard let id = UUID(uuidString: entry.lastPathComponent) else { continue }
             do { negatives.append(try read(entry, id: id)) }
             catch { unreadable += 1 } // Never destroy a damaged exposure while scanning the sheet.
         }
-        return Inventory(negatives: negatives.sorted { $0.date > $1.date }, unreadable: unreadable)
+        return Inventory(negatives: negatives.sorted(by: Negative.newer), unreadable: unreadable)
     }
 
     // Safe to run at launch, on this single actor, before any new capture. A visible UUID
@@ -165,7 +185,7 @@ actor NegativeArchive {
     }
 
     private func makeProof(_ n: Negative, directory: URL) throws {
-        let image = try Darkroom.render(at: negativeURL(directory), recipe: n.recipe, seed: n.seed, maximumSide: 352)
+        let image = try Darkroom.render(at: negativeURL(directory), recipe: n.recipe, seed: n.seed, maximumSide: Self.proofSide)
         try Darkroom.write(image, to: thumbURL(directory, n.thumbnail), png: false)
     }
     func thumbnail(_ n: Negative) throws -> CGImage {
@@ -173,7 +193,23 @@ actor NegativeArchive {
         let current = try read(directory, id: n.id)
         let url = thumbURL(directory, current.thumbnail)
         if !fm.fileExists(atPath: url.path) { try makeProof(current, directory: directory) }
-        return try Darkroom.decode(at: url, maximumSide: 352)
+        return try Darkroom.decode(at: url, maximumSide: Self.proofSide)
+    }
+    func recentThumbnail(_ requested: RecentThumbnailRequest) async throws -> CGImage {
+        try Task.checkCancellation()
+        let directory = try folder(requested.negativeID)
+        let card = try read(directory, id: requested.negativeID)
+        guard card.thumbnail == requested.proofID else { throw StudioError.missing }
+        let url = thumbURL(directory, card.thumbnail)
+        // Use only the existing small derivative. Missing or corrupt data shows
+        // the real short ID, never a rebuilt proof on the shooting hot path.
+        guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              (1...1_048_576).contains(size) else { throw StudioError.badSource }
+        let image = try await recentProofs.read(url, maximumSide: Self.proofSide)
+        try Task.checkCancellation()
+        let current = try read(directory, id: requested.negativeID)
+        guard current.thumbnail == requested.proofID else { throw StudioError.missing }
+        return image
     }
     func preview(_ id: UUID, recipe: Recipe, compare: Bool) throws -> PreviewFrame {
         guard recipe.valid else { throw StudioError.metadata }

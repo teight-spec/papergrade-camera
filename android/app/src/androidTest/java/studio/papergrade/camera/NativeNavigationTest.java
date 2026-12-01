@@ -1,5 +1,7 @@
 package studio.papergrade.camera;
 
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
@@ -23,7 +25,10 @@ public final class NativeNavigationTest {
         try(ActivityScenario<CameraActivity> run=ActivityScenario.launch(CameraActivity.class)){
             run.onActivity(a->{
                 View root=a.findViewById(android.R.id.content);
-                View contact=byText(root,"底片");assertNotNull(contact);assertTrue(contact.performClick());
+                if(a.checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)
+                    assertNotNull("Permission overlay does not consume the header",byText(root,"打开取景器"));
+                View contact=byText(root,"印样");assertNotNull(contact);assertTrue(contact.isEnabled());
+                assertTrue(contact.performClick());
                 assertNotNull(byText(root,"接触印样"));
                 a.getOnBackPressedDispatcher().onBackPressed();assertNotNull(byText(root,"配方"));
             });

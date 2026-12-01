@@ -6,6 +6,7 @@ private struct StripKey: Hashable { let filter: Int, grain: Int }
 
 struct PrintRoom: View {
     let negative: Negative
+    let origin: PrintVisit.Origin
     let close: (Negative) -> Void
     let showNotice: (StudioNotice) -> Void
     @State private var review: PrintPreviewState
@@ -21,8 +22,8 @@ struct PrintRoom: View {
     @Environment(\.scenePhase) private var scene
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    init(negative: Negative, close: @escaping (Negative) -> Void, showNotice: @escaping (StudioNotice) -> Void) {
-        self.negative = negative; self.close = close; self.showNotice = showNotice
+    init(negative: Negative, origin: PrintVisit.Origin = .sheet, close: @escaping (Negative) -> Void, showNotice: @escaping (StudioNotice) -> Void) {
+        self.negative = negative; self.origin = origin; self.close = close; self.showNotice = showNotice
         _review = State(initialValue: PrintPreviewState(recipe: negative.recipe)); _kept = State(initialValue: negative)
     }
     private var recipe: Recipe { review.recipe }
@@ -33,7 +34,7 @@ struct PrintRoom: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
                     HStack {
-                        Button(action: finish) { Label("收好，回印样", systemImage: "chevron.left").frame(minHeight: 44) }
+                        Button(action: finish) { Label(origin.backTitle, systemImage: "chevron.left").frame(minHeight: 44) }
                             .disabled(locked)
                         Spacer()
                         Text("NO. \(negative.number)").font(.system(.caption2, design: .monospaced)).foregroundStyle(Ink.graphite)
@@ -65,7 +66,7 @@ struct PrintRoom: View {
                     Text("预览按屏幕缩小；完整颗粒以保存的印相为准。")
                         .font(.caption).foregroundStyle(Ink.graphite)
                     if rememberFailed {
-                        Button("不保存配方，返回印样") { close(kept) }.font(.subheadline).frame(minHeight: 44)
+                        Button(origin == .camera ? "不保存配方，回照相机" : "不保存配方，返回印样") { close(kept) }.font(.subheadline).frame(minHeight: 44)
                     }
                     if savePhase == .idle {
                         Button(action: export) { PaperAction(symbol: success == recipe ? "checkmark" : "square.and.arrow.down",

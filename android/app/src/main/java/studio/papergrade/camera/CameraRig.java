@@ -32,6 +32,7 @@ final class CameraRig {
         void trouble(String message);
         void exposureResult(boolean restoredOrApplied);
         void shutterResult(ExposureStore.Shot shot,String error);
+        void archived(ExposureStore.Shot shot);
     }
     private final ComponentActivity activity;
     private final ExposureStore store;
@@ -336,6 +337,11 @@ final class CameraRig {
         result(tap,null,"快门等候期间取景已变或过期。未拍摄，请确认画面后重试。");
     }
     private void result(FinderLease.Tap tap,ExposureStore.Shot shot,String error){
-        main.post(()->{if(lease.finish(tap))events.shutterResult(shot,error);});
+        main.post(()->{
+            // The archive change is independent of a retired shutter UI/lease. This makes a
+            // JPEG that committed during backgrounding/recreation visible to the current reader.
+            if(shot!=null)events.archived(shot);
+            if(lease.finish(tap))events.shutterResult(shot,error);
+        });
     }
 }

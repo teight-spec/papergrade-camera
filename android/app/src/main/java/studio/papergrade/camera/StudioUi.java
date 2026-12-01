@@ -11,6 +11,8 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.*;
+import android.graphics.Bitmap;
+import androidx.core.view.ViewCompat;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -58,6 +60,12 @@ final class StudioUi {
     TextView label(String s,boolean paper){TextView t=mono(s,12,paper?SUB:SOFT);pad(t,0,5);return t;}
     void enabled(View v,boolean on){v.setEnabled(on);v.setAlpha(on?1f:.46f);}
     void titleBar(LinearLayout root,String section,String nav,Runnable back,boolean light) {
+        titleBar(root,section,nav,back,light,null);
+    }
+    Button cameraBar(LinearLayout root,Runnable contact){
+        return titleBar(root,"",null,null,false,contact);
+    }
+    private Button titleBar(LinearLayout root,String section,String nav,Runnable back,boolean light,Runnable contact) {
         LinearLayout top=line();pad(top,16,4);top.setBackgroundColor(light?PAPER:INK);
         if(back!=null){
             Button go=btn(nav,light,back);go.setContentDescription("返回"+nav);top.addView(go,p(WRAP,WRAP));
@@ -67,8 +75,62 @@ final class StudioUi {
         }
         TextView brand=mono("PAPERGRADE",15,light?INK:PAPER);brand.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         top.addView(brand,flex());
-        TextView loc=mono(section,12,light?SUB:SOFT);top.addView(loc,p(WRAP,WRAP));
+        Button button=null;
+        if(contact!=null){
+            button=btn("印样",false,contact);button.setContentDescription("打开接触印样，查看本机底片");
+            top.addView(button,p(WRAP,WRAP));
+        }else{
+            TextView loc=mono(section,12,light?SUB:SOFT);top.addView(loc,p(WRAP,WRAP));
+        }
         root.addView(top,p(MATCH,WRAP));root.addView(gap(light?0xffc4c3b7:LINE),p(MATCH,1));
+        return button;
+    }
+    static final class RecentTile extends LinearLayout {
+        private final StudioUi ui;
+        private final FrameLayout window;
+        private final ImageView photo;
+        private final TextView caption;
+        private Bitmap displayed;
+        RecentTile(StudioUi ui,Runnable click){
+            super(ui.c);this.ui=ui;
+            setOrientation(VERTICAL);setGravity(Gravity.CENTER);setMinimumHeight(ui.dp(64));
+            setPadding(ui.dp(2),ui.dp(1),ui.dp(2),ui.dp(1));
+            setBackground(new RippleDrawable(ColorStateList.valueOf(0x224c5048),ui.shape(INK,0,4),null));
+            setClickable(true);setFocusable(true);setOnClickListener(v->click.run());
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            window=new FrameLayout(ui.c);
+            window.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            ui.pad(window,2,2);
+            photo=new ImageView(ui.c);photo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            photo.setBackgroundColor(0xff232520);photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            window.addView(photo,new FrameLayout.LayoutParams(MATCH,MATCH));addView(window,ui.p(45,34));
+            TextView title=ui.text("回看",13,PAPER);title.setGravity(Gravity.CENTER);
+            title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);addView(title,ui.p(MATCH,WRAP));
+            caption=ui.mono(" ",10,SOFT);caption.setGravity(Gravity.CENTER);
+            caption.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);addView(caption,ui.p(MATCH,WRAP));
+        }
+        @Override public CharSequence getAccessibilityClassName(){return Button.class.getName();}
+        void bind(ExposureStore.Shot shot,Bitmap image,boolean issue,boolean resolved,boolean readError,boolean capturing){
+            if(image!=displayed){
+                displayed=image;
+                if(image==null)photo.setImageDrawable(null);else photo.setImageBitmap(image);
+            }
+            if(window.getBackground()==null || Boolean.TRUE.equals(window.getTag())!=(image!=null)){
+                window.setTag(image!=null);
+                window.setBackground(ui.shape(image!=null?0xffbcb9aa:0xff292a27,image!=null?0xffd9d5c7:LINE,2));
+            }
+            String mark=shot!=null?shot.shortId():resolved&&!readError?"暂无":" ";
+            if(!mark.contentEquals(caption.getText()))caption.setText(mark);
+            if(shot==null){
+                setContentDescription(readError?"回看，暂未读到最近底片，仍可打开印样":
+                        resolved?"回看，还没有底片":"回看，正在读取最近底片");
+                ViewCompat.setStateDescription(this,null);
+            }else{
+                setContentDescription("回看最近底片 "+shot.shortId());
+                ViewCompat.setStateDescription(this,issue?"无缩图，仍可打开":image==null?"正在准备缩图":null);
+            }
+            setEnabled(shot!=null && !capturing);setAlpha(isEnabled()?1f:.72f);
+        }
     }
     static final class CappedScroll extends ScrollView {
         final int limit;

@@ -78,7 +78,6 @@ private final class FrameInbox {
     func take() -> FinderFrame? { lock.lock(); defer { lock.unlock() }; let f = pending; pending = nil; return f }
 }
 
-struct ExposedImage { let bytes: Data; let recipe: Recipe; let seed: UInt32 }
 private struct PendingShot {
     let id: Int64, look: FinderLook
     var bytes: Data?
