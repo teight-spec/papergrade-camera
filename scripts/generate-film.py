@@ -37,6 +37,11 @@ struct PapergradeFilm {
         let offset = min(max(paper, 0), 3) * 256
         printTone = Self.gamma.map { Self.curves[offset + Int($0)] }
     }
+    // Neutral luminance reference for the decoded JPEG, without print curve or grain.
+    @inline(__always) static func neutral(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> UInt8 {
+        let value = (linear[Int(r)] * @NR@ + linear[Int(g)] * @NG@ + linear[Int(b)] * @NB@ + 512) >> 10
+        return gamma[value]
+    }
     @inline(__always) private func noise(_ x: Int, _ y: Int, _ key: UInt32) -> Int {
         var h = (UInt32(truncatingIfNeeded: x) &* 0x1f123bb5) ^ (UInt32(truncatingIfNeeded: y) &* 0x5f356495) ^ key
         h ^= h >> 16; h = h &* 0x7feb352d; h ^= h >> 15; h = h &* 0x846ca68b; h ^= h >> 16
@@ -71,11 +76,17 @@ public final class PapergradeFilm {
         this.grain=clamp(grain,2); this.seed=seed;
         int offset=clamp(paper,3)*256; int[] w=W[clamp(filter,3)];
         for(int i=0;i<256;i++) {
-            int q=(L[2*i]&255)+((L[2*i+1]&255)<<8);
+            int q=linear(i);
             red[i]=q*w[0]; green[i]=q*w[1]; blue[i]=q*w[2];
         }
         for(int i=0;i<4096;i++) printTone[i]=CURVES[offset+(GAMMA[i]&255)];
     }
+    // Neutral luminance reference for the decoded JPEG, without print curve or grain.
+    public static int neutral(int r,int g,int b) {
+        int value=(linear(r)*@NR@ + linear(g)*@NG@ + linear(b)*@NB@ + 512)>>>10;
+        return GAMMA[value]&255;
+    }
+    private static int linear(int channel) { return (L[channel*2]&255)+((L[channel*2+1]&255)<<8); }
     private static int noise(int x,int y,int seed) {
         int h=x*0x1f123bb5 ^ y*0x5f356495 ^ seed;
         h^=h>>>16; h*=0x7feb352d; h^=h>>>15; h*=0x846ca68b; h^=h>>>16;
@@ -98,7 +109,7 @@ public final class PapergradeFilm {
 '''
 java_path='android/app/src/main/java/studio/papergrade/camera/PapergradeFilm.java'
 swift_path='ios/Papergrade/PapergradeFilm.swift'
-tokens = dict(L=L,S=S,O=O,W=str(W),JW=str(W).replace('[','{').replace(']','}'),FINE=str(A[1]),COARSE=str(A[2]))
+tokens = dict(L=L,S=S,O=O,W=str(W),JW=str(W).replace('[','{').replace(']','}'),FINE=str(A[1]),COARSE=str(A[2]),NR=str(W[0][0]),NG=str(W[0][1]),NB=str(W[0][2]))
 def render(template):
     for k,v in tokens.items(): template=template.replace('@'+k+'@',v)
     return template

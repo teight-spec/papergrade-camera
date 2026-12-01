@@ -24,6 +24,11 @@ struct PapergradeFilm {
         let offset = min(max(paper, 0), 3) * 256
         printTone = Self.gamma.map { Self.curves[offset + Int($0)] }
     }
+    // Neutral luminance reference for the decoded JPEG, without print curve or grain.
+    @inline(__always) static func neutral(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> UInt8 {
+        let value = (linear[Int(r)] * 218 + linear[Int(g)] * 732 + linear[Int(b)] * 74 + 512) >> 10
+        return gamma[value]
+    }
     @inline(__always) private func noise(_ x: Int, _ y: Int, _ key: UInt32) -> Int {
         var h = (UInt32(truncatingIfNeeded: x) &* 0x1f123bb5) ^ (UInt32(truncatingIfNeeded: y) &* 0x5f356495) ^ key
         h ^= h >> 16; h = h &* 0x7feb352d; h ^= h >> 15; h = h &* 0x846ca68b; h ^= h >> 16

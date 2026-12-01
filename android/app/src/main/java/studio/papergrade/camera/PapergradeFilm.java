@@ -17,11 +17,17 @@ public final class PapergradeFilm {
         this.grain=clamp(grain,2); this.seed=seed;
         int offset=clamp(paper,3)*256; int[] w=W[clamp(filter,3)];
         for(int i=0;i<256;i++) {
-            int q=(L[2*i]&255)+((L[2*i+1]&255)<<8);
+            int q=linear(i);
             red[i]=q*w[0]; green[i]=q*w[1]; blue[i]=q*w[2];
         }
         for(int i=0;i<4096;i++) printTone[i]=CURVES[offset+(GAMMA[i]&255)];
     }
+    // Neutral luminance reference for the decoded JPEG, without print curve or grain.
+    public static int neutral(int r,int g,int b) {
+        int value=(linear(r)*218 + linear(g)*732 + linear(b)*74 + 512)>>>10;
+        return GAMMA[value]&255;
+    }
+    private static int linear(int channel) { return (L[channel*2]&255)+((L[channel*2+1]&255)<<8); }
     private static int noise(int x,int y,int seed) {
         int h=x*0x1f123bb5 ^ y*0x5f356495 ^ seed;
         h^=h>>>16; h*=0x7feb352d; h^=h>>>15; h*=0x846ca68b; h^=h>>>16;

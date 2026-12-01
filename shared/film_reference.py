@@ -65,3 +65,25 @@ def gray(paper, filt, grain, seed, r,g,b,x,y):
     envelope=min(128,2*min(t,255-t))
     amp=SPEC["grain"][grain]["amplitude"]*envelope//128
     return clamp(t+math.trunc(n*amp/255))
+
+
+def neutral(r, g, b):
+    """Reference tone of the decoded exposure. Not a sensor reading or a paper choice."""
+    weights = SPEC["filters"][0]["q10"]
+    value = (sum(weight * decode(chan) for weight, chan in zip(weights, (r,g,b))) + 512) // 1024
+    return encode(value)
+
+def paired_proof(width, height, pixel, *, paper, filt, grain, seed):
+    """Offline spatial oracle. `pixel` takes upright x/y and returns an sRGB triplet."""
+    if width < 1 or height < 1:
+        raise ValueError("a proof requires a nonempty upright frame")
+    rows, columns = min(128, height), min(128, width)
+    negative, positive = [0] * 32, [0] * 32
+    for iy in range(rows):
+        y = (2*iy + 1)*height // (2*rows)
+        for ix in range(columns):
+            x = (2*ix + 1)*width // (2*columns)
+            r,g,b = pixel(x,y)
+            negative[neutral(r,g,b) // 8] += 1
+            positive[gray(paper,filt,grain,seed,r,g,b,x,y) // 8] += 1
+    return negative, positive
