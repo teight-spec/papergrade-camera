@@ -127,6 +127,8 @@ private struct FinderGlass: View {
                 if let image = feed.image {
                     Image(decorative: image, scale: 1).resizable().scaledToFit()
                         .accessibilityElement(children: .ignore).accessibilityLabel("实时黑白取景画面")
+                } else if feed.stalled {
+                    status("取景画面已暂停", "等待新的相机画面。", action: mode == .ready ? "重新取景" : nil, retry)
                 } else if waited {
                     status("取景尚未就绪", "尚未收到相机画面。可重试，也可查看已有底片。", action: "重新取景", retry)
                 } else { opening("正在取景") }

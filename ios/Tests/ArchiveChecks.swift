@@ -57,6 +57,15 @@ private func runArchiveChecks() async throws {
     let base = fm.temporaryDirectory.appendingPathComponent("pg-archive-test-\(UUID().uuidString)", isDirectory: true)
     defer { try? fm.removeItem(at: base) }
     let archive = NegativeArchive(root: base)
+    try expect(try await archive.finderPreferences() == Recipe(), "first launch did not use neutral silver paper")
+    let pref = Recipe(paper: 3, filter: 1, grain: 2)
+    try await archive.rememberFinder(pref)
+    try expect(try await NegativeArchive(root: base).finderPreferences() == pref, "finder preferences did not survive relaunch")
+    let prefURL = base.appendingPathComponent(".finder-recipe.json")
+    let savedKeys = try JSONSerialization.jsonObject(with: Data(contentsOf: prefURL)) as? [String:Any]
+    try expect(Set(savedKeys?.keys.map { $0 } ?? []) == Set(["paper","filter","grain"]), "finder prefs collected more than three controls")
+    try Data("{\"paper\":99,\"filter\":0,\"grain\":0}".utf8).write(to: prefURL)
+    try expect(try await archive.finderPreferences() == Recipe(), "invalid stored index did not recover")
     let start = try await archive.inventory()
     try expect(start.negatives.isEmpty && start.unreadable == 0, "new app's contact sheet must be empty")
     let source = try sourceJPEG(), first = Recipe()
@@ -153,12 +162,43 @@ private func runArchiveChecks() async throws {
     try fm.removeItem(at: printURL)
     print("PASS  true 5000×1600 input printed with a 4096-pixel long edge; ceil-safe 12,582,912-pixel bound")
 }
+@MainActor private func runFinderChecks() async throws {
+    guard let image = CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 8,
+                                space: Darkroom.sRGB, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage() else {
+        throw CheckError.fail("could not make finder fixture")
+    }
+    let feed = FinderFeed()
+    let revision: UInt64 = 7
+    var shutterReadiness = [Bool]()
+    feed.readinessChanged = { shutterReadiness.append($0) }
+    let now = DispatchTime.now()
+    let old = FinderFrame(image: image, stamp: FinderStamp(revision: revision, receivedAt: now - .seconds(2)))
+    let first = FinderFrame(image: image, stamp: FinderStamp(revision: revision, receivedAt: now))
+    try expect(!first.stamp.isFresh(at: first.stamp.expiresAt), "the stale deadline must be exclusive")
+    try expect(!feed.deliver(old, revision: revision), "a delayed bitmap brought a dead finder to life")
+    try expect(!feed.deliver(first, revision: revision + 1), "old settings brought a superseded finder to life")
+    try expect(feed.deliver(first, revision: revision) && feed.image != nil, "first fresh frame did not activate finder")
+    try expect(shutterReadiness == [true], "shutter was not enabled by a matching frame")
+    let timeout = now + .seconds(5)
+    while !feed.stalled && .now() < timeout { try await Task.sleep(nanoseconds: 25_000_000) }
+    try expect(feed.stalled && feed.image == nil && feed.stamp == nil && shutterReadiness == [true, false], "an unreported stream dropout left a frozen image or a live shutter")
+    try expect(!feed.deliver(old, revision: revision) && feed.stalled, "a stale delayed frame cleared the retry state")
+    let recovered = FinderFrame(image: image, stamp: FinderStamp(revision: revision, receivedAt: .now()))
+    try expect(feed.deliver(recovered, revision: revision) && !feed.stalled && shutterReadiness == [true, false, true], "same-session recovery did not restore finder and shutter")
+    feed.clear()
+    try expect(feed.image == nil && !feed.stalled && shutterReadiness.last == false, "explicit lifecycle reset must not be reported as a stall")
+    print("PASS  live finder expires after silent frame loss; stale/superseded frames never enable shutter; recovery restores it")
+}
 #if os(iOS)
 final class ArchiveIntegrationTests: XCTestCase {
     func testDurableNonDestructiveCameraPrintPipeline() async throws { try await runArchiveChecks() }
+    func testFinderExpiresAndRecoversWithoutSessionInterruption() async throws { try await runFinderChecks() }
 }
 #else
 @main private struct Runner {
-    static func main() async throws { try await runArchiveChecks() }
+    static func main() async throws {
+        try await runArchiveChecks()
+        try await runFinderChecks()
+    }
 }
 #endif

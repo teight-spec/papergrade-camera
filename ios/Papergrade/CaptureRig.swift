@@ -31,11 +31,6 @@ private final class LookGate {
     }
 }
 
-private struct FinderFrame {
-    let image: CGImage
-    let revision: UInt64
-}
-
 // A stalled main thread may hold one pending frame, never a FIFO of obsolete bitmaps.
 private final class FrameInbox {
     private let lock = NSLock()
@@ -45,11 +40,6 @@ private final class FrameInbox {
         let needsDelivery = pending == nil; pending = frame; return needsDelivery
     }
     func take() -> FinderFrame? { lock.lock(); defer { lock.unlock() }; let f = pending; pending = nil; return f }
-}
-
-final class FinderFeed: ObservableObject {
-    @Published fileprivate(set) var image: CGImage?
-    fileprivate var revision: UInt64?
 }
 
 struct ExposedImage { let bytes: Data; let recipe: Recipe; let seed: UInt32 }
@@ -130,7 +120,7 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
                         guard self.biasTicket == ticket else { return }
                         self.biasTicket = nil; self.gate.invalidate()
                         let confirmed = d.exposureTargetBias
-                        DispatchQueue.main.async { self.clearFinder(); self.exposureBias = confirmed; self.applyingBias = false }
+                        DispatchQueue.main.async { self.feed.clear(); self.exposureBias = confirmed; self.applyingBias = false }
                     }
                 }
             } catch {
@@ -166,6 +156,7 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
 
     override init() {
         super.init()
+        feed.readinessChanged = { [weak self] ready in self?.hasMatchingFrame = ready }
         gate.update(seed: UInt32.random(in: .min ... .max))
         let center = NotificationCenter.default
         for event in [AVCaptureSession.wasInterruptedNotification, AVCaptureSession.interruptionEndedNotification, AVCaptureSession.runtimeErrorNotification] {
@@ -180,14 +171,11 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
     private func phase(_ mode: CameraMode) {
         DispatchQueue.main.async { [weak self] in self?.mode = mode }
     }
-    private func clearFinder() {
-        feed.image = nil; feed.revision = nil; hasMatchingFrame = false
-    }
 
     // Main-thread UI commands.
     func select(_ recipe: Recipe) {
         guard recipe.valid, recipe != gate.get().recipe else { return }
-        gate.update(recipe: recipe); clearFinder()
+        gate.update(recipe: recipe); feed.clear()
     }
     func interface(_ orientation: UIInterfaceOrientation) {
         let new: AVCaptureVideoOrientation
@@ -199,14 +187,14 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
         default: return
         }
         guard gate.get().orientation != new else { return }
-        gate.update(orientation: new); clearFinder()
+        gate.update(orientation: new); feed.clear()
         sessionQ.async { self.selectedOrientation = new; self.applyOrientation() }
     }
     func setPresenting(_ shouldRun: Bool, force: Bool = false) {
         guard force || shouldRun != presenting else { return }
         presenting = shouldRun
         if force { gate.invalidate() }
-        gate.update(open: shouldRun); clearFinder()
+        gate.update(open: shouldRun); feed.clear()
         sessionQ.async {
             self.wanted = shouldRun
             if !shouldRun || force { self.clearMeterCommand() }
@@ -226,7 +214,7 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
         }
     }
     func nextExposure() {
-        gate.update(seed: UInt32.random(in: .min ... .max)); clearFinder()
+        gate.update(seed: UInt32.random(in: .min ... .max)); feed.clear()
     }
 
     private func ensureRunning() {
@@ -305,7 +293,7 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
     private func handle(_ notice: Notification) {
         if notice.name == AVCaptureSession.wasInterruptedNotification {
             clearMeterCommand()
-            gate.invalidate(); DispatchQueue.main.async { self.clearFinder() }
+            gate.invalidate(); DispatchQueue.main.async { self.feed.clear() }
             finishShot(.failure(StudioError.interrupted))
             if wanted { phase(.interrupted) }
         } else if notice.name == AVCaptureSession.interruptionEndedNotification {
@@ -321,15 +309,17 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
 
     func expose(_ complete: @escaping (Result<ExposedImage,Error>) -> Void) {
         let look = gate.get()
-        guard presenting, mode == .ready, !applyingBias, look.open, feed.revision == look.revision else {
+        guard presenting, mode == .ready, !applyingBias, look.open,
+              let stamp = feed.stamp, stamp.revision == look.revision, stamp.isFresh() else {
+            feed.expireIfNeeded()
             complete(.failure(StudioError.shot)); return
         }
         mode = .shooting
         sessionQ.async {
             guard self.wanted, self.session.isRunning, !self.session.isInterrupted, self.pending == nil,
                   self.biasTicket == nil, self.gate.get().revision == look.revision, let output = self.photos,
-                  output.availablePhotoCodecTypes.contains(.jpeg) else {
-                DispatchQueue.main.async { complete(.failure(StudioError.shot)) }
+                  output.availablePhotoCodecTypes.contains(.jpeg), stamp.isFresh() else {
+                DispatchQueue.main.async { self.feed.expireIfNeeded(); complete(.failure(StudioError.shot)) }
                 if self.wanted { self.ensureRunning() }; return
             }
             let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
@@ -343,7 +333,7 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
                 guard let self, self.pending?.id == shotID else { return }
                 self.finishShot(.failure(StudioError.shot))
                 if self.session.isRunning { self.session.stopRunning() }
-                self.gate.invalidate(); DispatchQueue.main.async { self.clearFinder() }
+                self.gate.invalidate(); DispatchQueue.main.async { self.feed.clear() }
                 if self.wanted { self.phase(.failed("相机没有完成曝光。请重新打开取景器后重试。")) }
             }
         }
@@ -370,6 +360,8 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
         }
     }
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+        // Mark arrival before rendering; time spent on either queue must not freshen an old frame.
+        let receivedAt = DispatchTime.now()
         let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
         if time.isFinite && time >= lastPTS && time-lastPTS < 1.0/12.0 { return }
         lastPTS = time
@@ -387,16 +379,15 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
             guard let rgb = ci.createCGImage(reduced, from: rect, format: .RGBA8, colorSpace: Darkroom.sRGB),
                   let image = try? Darkroom.positive(rgb, film: look.film),
                   gate.get().revision == look.revision else { return }
-            if inbox.offer(FinderFrame(image: image, revision: look.revision)) {
+            let stamp = FinderStamp(revision: look.revision, receivedAt: receivedAt)
+            if inbox.offer(FinderFrame(image: image, stamp: stamp)) {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, let frame = self.inbox.take() else { return }
                     let current = self.gate.get()
-                    guard current.open, current.revision == frame.revision else { return }
-                    self.feed.revision = frame.revision; self.feed.image = frame.image
+                    guard current.open, self.feed.deliver(frame, revision: current.revision) else { return }
                     let ratio = Double(max(frame.image.width, frame.image.height)) / Double(min(frame.image.width, frame.image.height))
                     let differs = self.stillAspect.map { abs($0-ratio) > 0.025 } ?? false
                     if self.differentFrameRatio != differs { self.differentFrameRatio = differs }
-                    if !self.hasMatchingFrame { self.hasMatchingFrame = true }
                 }
             }
         }

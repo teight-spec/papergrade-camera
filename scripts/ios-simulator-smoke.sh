@@ -5,14 +5,21 @@ set -euo pipefail
 app=${1:?supply the simulator Papergrade.app}; tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 devices=$(xcrun simctl list devices available --json)
-id=$(python3 -c 'import json,sys
-s=json.load(sys.stdin)["devices"]
-for k in sorted(s,reverse=True):
- if ".iOS-" not in k: continue
- for d in s[k]:
+sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+id=$(python3 -c 'import json,re,sys
+s=json.load(sys.stdin)["devices"]; sdk=tuple(map(int,sys.argv[1].split(".")))
+choices=[]
+for runtime,ds in s.items():
+ m=re.search(r"\.iOS-(\d+(?:-\d+)*)$",runtime)
+ if not m: continue
+ vers=tuple(map(int,m.group(1).split("-")))
+ # Prefer the runtime matching the active Xcode SDK, not the newest simulator belonging to a different Xcode.
+ if vers[:2]>sdk[:2]: continue
+ for d in ds:
   if d.get("isAvailable") and d["name"].startswith("iPhone"):
-   print(d["udid"]);sys.exit(0)
-sys.exit("No available iOS simulator runtime")' <<<"$devices")
+   choices.append((vers[:2]==sdk[:2],vers,d["name"],d["udid"]))
+if not choices: sys.exit("No available iPhone simulator for the active Xcode SDK")
+print(max(choices)[-1])' "$sdk" <<<"$devices")
 bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
 xcrun simctl boot "$id" || xcrun simctl list devices booted | grep -q "$id"
 xcrun simctl bootstatus "$id" -b

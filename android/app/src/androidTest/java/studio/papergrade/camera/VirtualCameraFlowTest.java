@@ -1,0 +1,393 @@
+package studio.papergrade.camera;
+
+import android.Manifest;
+import android.app.Instrumentation;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Rect;
+import android.graphics.drawable.BitmapDrawable;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.media.ExifInterface;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.MediaStore;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.PixelCopy;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.GridView;
+import android.widget.ImageView;
+import android.widget.TextView;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.test.core.app.ActivityScenario;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import java.io.DataInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import static org.junit.Assert.*;
+import static org.junit.Assume.assumeTrue;
+
+/** Explicitly opted-in smoke coverage of the actual launcher, CameraX and a disposable AVD.
+ * Does NOT stand in for a physical camera, an optical image, or a full privacy/permission test. */
+@RunWith(AndroidJUnit4.class)
+public final class VirtualCameraFlowTest {
+    private static final String SHUTTER="快门，拍摄一张底片";
+    private static final String CONTACT="打开接触印样，查看本机底片";
+    private static final String PROOF="这张底片的黑白印放预览";
+    private static final String PICTURES="Pictures/Papergrade/";
+
+    @Test(timeout=145_000L)
+    public void rearCameraFrameThenShutterThenReopenedNegativeThenPrint() throws Exception {
+        String optIn=InstrumentationRegistry.getArguments().getString("papergradeVirtualCamera");
+        assumeTrue("Virtual camera smoke test is opt-in on a disposable AVD", "true".equalsIgnoreCase(optIn));
+        requireAndroidEmulator();
+        Instrumentation inst=InstrumentationRegistry.getInstrumentation();
+        Context app=inst.getTargetContext();
+        requireRearCamera(app);
+        if(app.checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)
+            inst.getUiAutomation().grantRuntimePermission(app.getPackageName(),Manifest.permission.CAMERA);
+        assertEquals("Only the app's CAMERA grant is needed",PackageManager.PERMISSION_GRANTED,
+                app.checkSelfPermission(Manifest.permission.CAMERA));
+
+        ExposureStore disk=new ExposureStore(app);
+        Set<String> before=existingDirectories(app);
+        ExposureStore.Shot ownShot=null;
+        Uri ownPrint=null;
+        try {
+            try(ActivityScenario<CameraActivity> camera=ActivityScenario.launch(CameraActivity.class)){
+                await("camera content inset from system bars and cutouts",8000,()->read(camera,root->{
+                    View host=((ViewGroup)root).getChildAt(0);
+                    if(host==null)return null;
+                    WindowInsetsCompat window=ViewCompat.getRootWindowInsets(host);
+                    if(window==null)return null;
+                    Insets safe=window.getInsets(WindowInsetsCompat.Type.systemBars()|WindowInsetsCompat.Type.displayCutout());
+                    return host.getPaddingLeft()==safe.left && host.getPaddingTop()==safe.top
+                            && host.getPaddingRight()==safe.right && host.getPaddingBottom()==safe.bottom?Boolean.TRUE:null;
+                }));
+                await("first processed CameraX frame (shutter ready and no error overlay)",20_000,()->{
+                    String note=read(camera,VirtualCameraFlowTest::visibleText);
+                    assertFalse(note,note.contains("取景器已暂停") || note.contains("打开取景器"));
+                    return read(camera,root->point(root,described(SHUTTER),false));
+                });
+                assertRealMonoPreview(camera);
+                // Inject an actual touch. Do not call any capture method or add camera test hooks.
+                tap(inst,await("visible enabled shutter after preview",5000,()->read(camera,root->point(root,described(SHUTTER),true))));
+                List<ExposureStore.Shot> found=await("a new, durably committed private JPEG",22_000,()->{
+                    String note=read(camera,VirtualCameraFlowTest::visibleText);
+                    assertFalse(note,note.contains("没有拍成") || note.contains("底片未能存入") || note.contains("无法准备底片"));
+                    List<ExposureStore.Shot> fresh=new ArrayList<>();
+                    for(ExposureStore.Shot s:disk.list())if(!before.contains(s.id))fresh.add(s);
+                    return fresh.isEmpty()?null:fresh;
+                });
+                assertEquals("One touch must create exactly one new exposure",1,found.size());
+                ownShot=found.get(0);
+                await("capture completion displayed on camera",4000,
+                        ()-> read(camera,root->visibleText(root).contains("已收好一张底片")?Boolean.TRUE:null));
+            }
+
+            // Recreate the launcher and a separate store object. No staged item or Activity field
+            // can substitute for the committed on-disk JPEG. This is not a force-stop test.
+            final ExposureStore.Shot reopened=new ExposureStore(app).read(ownShot.id);
+            File jpeg=reopened.negative();
+            File expected=new File(new File(new File(app.getNoBackupFilesDir(),"exposures-v1"),reopened.id),"negative.jpg");
+            assertEquals(expected.getCanonicalFile(),jpeg.getCanonicalFile());
+            assertTrue("An actual nonempty JPEG is required",jpeg.isFile() && jpeg.length()>1024);
+            try(DataInputStream in=new DataInputStream(new FileInputStream(jpeg))){
+                assertEquals("JPEG SOI",0xffd8,in.readUnsignedShort());
+            }
+            byte[] original=sha256(jpeg);
+            Darkroom.Source negative=new Darkroom.Source(jpeg);
+            assertTrue("Usable photo dimensions",negative.layout.w>=120 && negative.layout.h>=120);
+
+            try(ActivityScenario<CameraActivity> gallery=ActivityScenario.launch(CameraActivity.class)){
+                tap(inst,await("contact sheet control",8000,()->read(gallery,root->point(root,described(CONTACT),true))));
+                tap(inst,await("the new UUID's actual contact sheet tile",9000,
+                        ()->read(gallery,root->contactTile(root,reopened.id))));
+                await("real proof and all four rendered strips",18_000,
+                        ()->read(gallery,root->proofsReady(root)?Boolean.TRUE:null));
+                int grade=(reopened.recipe.paper+1)%Recipe.PAPERS.length;
+                String strip="试条 "+(grade+1)+"，"+Recipe.PAPERS[grade];
+                tap(inst,await("alternate grade strip",6000,
+                        ()->read(gallery,root->point(root,v->description(v).startsWith(strip),true))));
+                await("selected, re-rendered, original-size proof",15_000,()->read(gallery,root->{
+                    View selected=find(root,v->description(v).startsWith(strip) && v.isSelected());
+                    return selected!=null && proofsReady(root) && visibleText(root).contains(
+                            negative.layout.w+" × "+negative.layout.h)?Boolean.TRUE:null;
+                }));
+                await("recipe saved against the same exposure",4000,
+                        ()->disk.printRecipe(reopened).paper==grade?Boolean.TRUE:null);
+
+                ContentResolver resolver=app.getContentResolver();
+                Set<Long> preexisting=matchingPrints(resolver,reopened.id);
+                tap(inst,await("enabled save print control",8000,
+                        ()->read(gallery,root->point(root,text("保存成片"),true))));
+                await("UI confirms scoped publication",24_000,()->{
+                    String note=read(gallery,VirtualCameraFlowTest::visibleText);
+                    assertFalse(note,note.contains("成片未保存"));
+                    return note.contains("查看已保存的成片")?Boolean.TRUE:null;
+                });
+                Set<Long> after=await("unique published print in Pictures/Papergrade/",8000,()->{
+                    Set<Long> result=matchingPrints(resolver,reopened.id);
+                    result.removeAll(preexisting);
+                    return result.isEmpty()?null:result;
+                });
+                assertEquals("One save must publish one new MediaStore row",1,after.size());
+                ownPrint=ContentUris.withAppendedId(collection(),after.iterator().next());
+                assertPng(resolver,ownPrint,negative.layout);
+                assertArrayEquals("Selecting a grade and exporting never change the JPEG",original,sha256(jpeg));
+            }
+        } finally {
+            // Touch only the exact newly identified test data. No clearing app data or
+            // deleting by broad path. In a failed run an unobserved item may remain on the AVD.
+            try {if(ownPrint!=null)app.getContentResolver().delete(ownPrint,null,null);}
+            finally {if(ownShot!=null && ownShot.dir.isDirectory())disk.remove(ownShot);}
+        }
+    }
+
+    private static void requireAndroidEmulator(){
+        String fingerprint=(Build.FINGERPRINT+" "+Build.PRODUCT+" "+Build.MODEL).toLowerCase(Locale.ROOT);
+        String hardware=Build.HARDWARE.toLowerCase(Locale.ROOT);
+        assertTrue("Refusing camera permission/use on a non-Android-emulator: "+Build.FINGERPRINT+" / "+Build.HARDWARE,
+                (hardware.equals("ranchu") || hardware.equals("goldfish"))
+                && (fingerprint.contains("sdk_gphone") || fingerprint.contains("generic") || fingerprint.contains("emulator")));
+    }
+    private static void requireRearCamera(Context app) throws Exception {
+        CameraManager manager=app.getSystemService(CameraManager.class);
+        assertNotNull(manager);
+        boolean rear=false;
+        for(String id:manager.getCameraIdList()){
+            Integer facing=manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING);
+            if(facing!=null && facing==CameraCharacteristics.LENS_FACING_BACK){rear=true;break;}
+        }
+        assertTrue("Opted in, but no rear camera: start the disposable emulator with -camera-back emulated -camera-front none",rear);
+    }
+
+    @FunctionalInterface private interface Poll<T>{T sample() throws Exception;}
+    private static <T> T await(String state,long timeout,Poll<T> fn) throws Exception {
+        long deadline=SystemClock.elapsedRealtime()+timeout;
+        do{
+            T v=fn.sample();
+            if(v!=null)return v;
+            SystemClock.sleep(100);
+        }while(SystemClock.elapsedRealtime()<deadline);
+        throw new AssertionError("Timed out after "+timeout+" ms waiting for "+state);
+    }
+    private static <T> T read(ActivityScenario<CameraActivity> s,Function<View,T> action){
+        AtomicReference<T> result=new AtomicReference<>();
+        s.onActivity(a->result.set(action.apply(a.findViewById(android.R.id.content))));
+        return result.get();
+    }
+    private static View find(View root,Predicate<View> match){
+        if(root==null || !root.isShown())return null;
+        if(match.test(root))return root;
+        if(root instanceof ViewGroup){
+            ViewGroup g=(ViewGroup)root;
+            for(int i=0;i<g.getChildCount();i++){
+                View v=find(g.getChildAt(i),match);
+                if(v!=null)return v;
+            }
+        }
+        return null;
+    }
+    private static String description(View v){return v.getContentDescription()==null?"":v.getContentDescription().toString();}
+    private static Predicate<View> text(String expected){
+        return v->v instanceof TextView && expected.contentEquals(((TextView)v).getText());
+    }
+    private static Predicate<View> described(String expected){return v->expected.equals(description(v));}
+    private static String visibleText(View root){
+        StringBuilder out=new StringBuilder();
+        find(root,v->{if(v instanceof TextView)out.append(((TextView)v).getText()).append(" | ");return false;});
+        return out.toString();
+    }
+    private static Rect point(View root,Predicate<View> p,boolean reveal){return visiblePoint(find(root,p),reveal);}
+    private static Rect visiblePoint(View v,boolean reveal){
+        if(v==null || !v.isEnabled() || v.getWidth()<=0 || v.getHeight()<=0)return null;
+        if(reveal)v.requestRectangleOnScreen(new Rect(0,0,v.getWidth(),v.getHeight()),true);
+        Rect global=new Rect();
+        if(!v.getGlobalVisibleRect(global))return null;
+        int[] rootScreen=new int[2];
+        v.getRootView().getLocationOnScreen(rootScreen);
+        global.offset(rootScreen[0],rootScreen[1]);
+        return global.width()>=16 && global.height()>=16 ? global:null;
+    }
+    private static Rect contactTile(View root,String id){
+        GridView grid=(GridView)find(root,v->v instanceof GridView);
+        if(grid==null || grid.getAdapter()==null)return null;
+        for(int i=0;i<grid.getCount();i++){
+            Object item=grid.getItemAtPosition(i);
+            if(!(item instanceof ExposureStore.Shot) || !id.equals(((ExposureStore.Shot)item).id))continue;
+            int child=i-grid.getFirstVisiblePosition();
+            if(child<0 || child>=grid.getChildCount()){grid.setSelection(i);return null;}
+            View tile=grid.getChildAt(child);
+            if(!description(tile).contains("打开印放台"))return null;
+            return visiblePoint(tile,true);
+        }
+        return null;
+    }
+    private static void tap(Instrumentation inst,Rect visible){
+        long time=SystemClock.uptimeMillis();
+        MotionEvent down=MotionEvent.obtain(time,time,MotionEvent.ACTION_DOWN,visible.exactCenterX(),visible.exactCenterY(),0);
+        down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        try{assertTrue("inject tap down",inst.getUiAutomation().injectInputEvent(down,true));}
+        finally{down.recycle();}
+        MotionEvent up=MotionEvent.obtain(time,SystemClock.uptimeMillis(),MotionEvent.ACTION_UP,visible.exactCenterX(),visible.exactCenterY(),0);
+        up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        try{assertTrue("inject tap up",inst.getUiAutomation().injectInputEvent(up,true));}
+        finally{up.recycle();}
+    }
+
+    private static void assertRealMonoPreview(ActivityScenario<CameraActivity> camera) throws Exception {
+        int[] last={-1,0,0}; // PixelCopy status, nonneutral pixels and luminance spread.
+        try{
+            await("CameraX finder buffer containing actual achromatic scene detail",9000,()->{
+            Bitmap frame=Bitmap.createBitmap(128,128,Bitmap.Config.ARGB_8888);
+            CountDownLatch copied=new CountDownLatch(1);
+            AtomicReference<Integer> result=new AtomicReference<>();
+            boolean started=Boolean.TRUE.equals(read(camera,root->{
+                FinderSurface f=(FinderSurface)find(root,v->v instanceof FinderSurface);
+                if(f==null || !f.getHolder().getSurface().isValid())return false;
+                // Copy the interior of the fitted 4:3 frame, not the near-black surface bars.
+                int width=f.getWidth(),height=f.getHeight();
+                Configuration configuration=f.getResources().getConfiguration();
+                boolean wide=configuration.screenWidthDp>configuration.screenHeightDp;
+                int aw=wide?4:3,ah=wide?3:4;
+                float scale=Math.min((float)width/aw,(float)height/ah);
+                int dx=Math.round((width-.78f*aw*scale)/2),dy=Math.round((height-.78f*ah*scale)/2);
+                Rect center=new Rect(dx,dy,width-dx,height-dy);
+                if(center.isEmpty())return false;
+                try {
+                    PixelCopy.request(f,center,frame,code->{result.set(code);copied.countDown();},new Handler(Looper.getMainLooper()));
+                    return true;
+                }catch(IllegalArgumentException noBufferYet){return false;}
+            }));
+            if(started && !copied.await(2,TimeUnit.SECONDS))return null; // Do not recycle a pending copy target.
+            try{
+                if(!started)return null;
+                last[0]=result.get();
+                if(last[0]!=PixelCopy.SUCCESS)return null;
+                int[] stats=monoStats(frame);
+                last[1]=stats[0];last[2]=stats[1];
+                // This excludes the empty near-black backdrop, a flat stub and an RGB fallback.
+                return stats[0]<=8 && stats[1]>=12?Boolean.TRUE:null;
+            }finally{frame.recycle();}
+            });
+        }catch(AssertionError e){
+            throw new AssertionError("Virtual finder never copied neutral scene detail (PixelCopy "+last[0]
+                    +", non-neutral samples "+last[1]+", span "+last[2]+")",e);
+        }
+        System.out.println("Papergrade virtual finder: "+last[1]+" nonneutral samples, grayscale span "+last[2]);
+    }
+    private static int[] monoStats(Bitmap b){
+        int nonGray=0,low=255,high=0;
+        for(int j=0;j<48;j++)for(int i=0;i<48;i++){
+            int px=b.getPixel(i*b.getWidth()/48,j*b.getHeight()/48);
+            int r=(px>>>16)&255,g=(px>>>8)&255,blue=px&255;
+            if(Math.max(r,Math.max(g,blue))-Math.min(r,Math.min(g,blue))>1)nonGray++;
+            low=Math.min(low,r);high=Math.max(high,r);
+        }
+        return new int[]{nonGray,high-low};
+    }
+    private static boolean proofsReady(View root){
+        View p=find(root,described(PROOF));
+        if(!(p instanceof ImageView) || !(((ImageView)p).getDrawable() instanceof BitmapDrawable))return false;
+        Bitmap b=((BitmapDrawable)((ImageView)p).getDrawable()).getBitmap();
+        int[] stats=monoStats(b);
+        if(stats[0]!=0 || stats[1]<12)return false;
+        for(int i=1;i<=4;i++){
+            final String prefix="试条 "+i+"，";
+            View strip=find(root,v->description(v).startsWith(prefix));
+            if(strip==null || find(strip,v->v instanceof ImageView && ((ImageView)v).getDrawable() instanceof BitmapDrawable)==null)return false;
+        }
+        View ready=find(root,text("保存成片"));
+        return ready!=null && ready.isEnabled();
+    }
+    private static Set<String> existingDirectories(Context app){
+        // Read-only baseline. Also exclude recoverable staged IDs from a preceding interrupted run.
+        File root=new File(app.getNoBackupFilesDir(),"exposures-v1");
+        File[] dirs=root.listFiles();
+        Set<String> result=new HashSet<>();
+        if(dirs!=null)for(File f:dirs){
+            String name=f.getName();
+            result.add(name.startsWith(".writing-")?name.substring(".writing-".length()):name);
+        }
+        return result;
+    }
+    private static Uri collection(){return MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);}
+    private static Set<Long> matchingPrints(ContentResolver r,String shotId){
+        Set<Long> result=new HashSet<>();
+        String where=MediaStore.Images.Media.DISPLAY_NAME+" LIKE ? AND "+MediaStore.Images.Media.RELATIVE_PATH+" = ? AND "
+                +MediaStore.Images.Media.MIME_TYPE+" = ? AND "+MediaStore.Images.Media.IS_PENDING+" = 0";
+        String[] args={"Papergrade-%-"+shotId.substring(0,6)+".png",PICTURES,"image/png"};
+        try(Cursor c=r.query(collection(),new String[]{MediaStore.Images.Media._ID},where,args,null)){
+            assertNotNull("MediaStore query",c);
+            while(c.moveToNext())result.add(c.getLong(0));
+        }
+        return result;
+    }
+    private static void assertPng(ContentResolver r,Uri uri,Upright pixels) throws IOException{
+        try(InputStream raw=r.openInputStream(uri)){
+            assertNotNull(raw);
+            DataInputStream in=new DataInputStream(raw);
+            assertEquals(0x89504e470d0a1a0aL,in.readLong());
+            assertEquals(13,in.readInt());
+            assertEquals(0x49484452,in.readInt()); // IHDR
+            assertEquals("Full upright width",pixels.w,in.readInt());
+            assertEquals("Full upright height",pixels.h,in.readInt());
+            assertEquals(8,in.readUnsignedByte());assertEquals("One actual grayscale channel",0,in.readUnsignedByte());
+        }
+        try(InputStream raw=r.openInputStream(uri)){
+            assertNotNull(raw);ExifInterface metadata=new ExifInterface(raw);
+            assertNull(metadata.getAttribute(ExifInterface.TAG_GPS_LATITUDE));
+            assertNull(metadata.getAttribute(ExifInterface.TAG_GPS_LONGITUDE));
+        }
+        try(InputStream raw=r.openInputStream(uri)){
+            assertNotNull(raw);
+            BitmapFactory.Options o=new BitmapFactory.Options();
+            o.inSampleSize=1;
+            while(Math.max(pixels.w,pixels.h)/o.inSampleSize>500)o.inSampleSize*=2;
+            Bitmap print=BitmapFactory.decodeStream(raw,null,o);
+            assertNotNull(print);
+            try {
+                int[] stats=monoStats(print);
+                assertEquals("Monochrome decoded file",0,stats[0]);assertTrue("Not a blank print",stats[1]>=12);
+            }finally{print.recycle();}
+        }
+    }
+    private static byte[] sha256(File file) throws Exception {
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");
+        try(InputStream in=new FileInputStream(file)){
+            byte[] chunk=new byte[8192];int n;
+            while((n=in.read(chunk))!=-1)digest.update(chunk,0,n);
+        }
+        return digest.digest();
+    }
+}

@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: native-${{ github.workflow }}-${{ github.ref }}
+  group: native-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   android:
@@ -36,33 +36,55 @@ jobs:
       - name: Tests, real Android builds and instrumented-test compilation
         working-directory: android
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAndroidTest :app:lintDebug
-      - name: Run native Android checks on disposable virtual device (manual)
-        if: github.event_name == 'workflow_dispatch' && inputs.android_instrument
+      - name: Verify merged Android permissions
+        run: |
+          python3 scripts/audit-package.py android android/app/build/intermediates
+          apk=$(find android/app/build/outputs/apk/release -name '*unsigned.apk' -print -quit)
+          test -n "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
+          python3 scripts/audit-apk.py "$apk"
+      - name: Run camera-to-print acceptance on disposable virtual hardware
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.android_instrument)
         shell: bash
         working-directory: android
         run: |
           set -euo pipefail
-          image='system-images;android-35;google_apis;x86_64'
+          image='system-images;android-36;google_apis;x86_64'
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "$image" >/dev/null
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n papergrade -k "$image" -d pixel_6
+          avd="$HOME/.android/avd/papergrade.avd/config.ini"
+          sed -i -e '/^disk.dataPartition.size=/d' -e '/^hw.ramSize=/d' "$avd"
+          printf 'disk.dataPartition.size=1536M\nhw.ramSize=2048\n' >> "$avd"
+          df -h "$HOME"
           sudo chmod a+rw /dev/kvm
-          "$ANDROID_HOME/emulator/emulator" -avd papergrade -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >/tmp/papergrade-emulator.log 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" -avd papergrade -partition-size 1536 -memory 2048 -cores 2 -no-window -no-audio -no-boot-anim -no-snapshot -camera-back emulated -camera-front none -gpu swiftshader_indirect >/tmp/papergrade-emulator.log 2>&1 &
           emulator_pid=$!
           trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
-          "$ANDROID_HOME/platform-tools/adb" wait-for-device
+          if ! timeout 145 "$ANDROID_HOME/platform-tools/adb" wait-for-device; then
+            echo "The emulator never connected to adb"; tail -70 /tmp/papergrade-emulator.log; df -h "$HOME"; exit 1
+          fi
           for _ in $(seq 1 120); do
-            if "$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | grep -q 1; then break; fi
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then tail -70 /tmp/papergrade-emulator.log; exit 1; fi
+            if timeout 6 "$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | grep -q 1; then break; fi
             sleep 2
           done
-          ./gradlew --no-daemon :app:connectedDebugAndroidTest
+          if ! "$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | grep -q 1; then cat /tmp/papergrade-emulator.log | tail -60; exit 1; fi
+          "$ANDROID_HOME/platform-tools/adb" shell input keyevent 82
+          ./gradlew --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.papergradeVirtualCamera=true
   apple:
     if: github.event.repository.private == false
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Require current submission-compatible Apple SDK on the standard public runner
+        run: |
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iPhoneOS SDK $sdk"
+          test "${sdk%%.*}" -ge 26
       - name: Source of truth, pixel oracle and Apple Image I/O smoke
         run: |
           python3 scripts/audit-source.py
@@ -78,5 +100,8 @@ jobs:
           for sdk in iphonesimulator iphoneos; do
             xcodebuild -project ios/Papergrade.xcodeproj -scheme Papergrade -configuration Release -sdk "$sdk" -derivedDataPath "$RUNNER_TEMP/PG-$sdk" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
           done
+      - name: Verify bundled iPhone and simulator privacy declarations
+        run: |
+          for sdk in iphonesimulator iphoneos; do python3 scripts/audit-package.py apple "$RUNNER_TEMP/PG-$sdk/Build/Products/Release-$sdk/Papergrade.app"; done
       - name: Launch the genuine app on an ephemeral iPhone simulator
         run: scripts/ios-simulator-smoke.sh "$RUNNER_TEMP/PG-iphonesimulator/Build/Products/Release-iphonesimulator/Papergrade.app"

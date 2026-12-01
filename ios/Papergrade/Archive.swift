@@ -92,6 +92,23 @@ actor NegativeArchive {
         return card
     }
 
+    // Finder preferences are separate from exposure records. Never store a seed or EV here.
+    private func finderPreferenceURL() throws -> URL { try root().appendingPathComponent(".finder-recipe.json") }
+    func finderPreferences() throws -> Recipe {
+        let url = try finderPreferenceURL()
+        guard fm.fileExists(atPath: url.path) else { return Recipe() }
+        let bytes = try Data(contentsOf: url)
+        guard let saved = try? JSONDecoder().decode(Recipe.self, from: bytes), saved.valid else { return Recipe() }
+        return saved
+    }
+    func rememberFinder(_ recipe: Recipe) throws {
+        try Task.checkCancellation()
+        guard recipe.valid else { throw StudioError.metadata }
+        // Compare inside the serialized writer, not against a possibly stale UI cache.
+        if try finderPreferences() == recipe { return }
+        try JSONEncoder().encode(recipe).write(to: finderPreferenceURL(), options: .atomic)
+    }
+
     func inventory() throws -> Inventory {
         var negatives: [Negative] = [], unreadable = 0
         let entries = try fm.contentsOfDirectory(at: root(), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])

@@ -1,10 +1,10 @@
 # 纸阶 · Android
 
-原生 Java / CameraX，相机、接触印样、印放台三个界面。Android 10 (API 29) 起。没有账号、网络权限、定位权限、麦克风权限、存储读取权限或分析服务。只有打开取景器才需要相机权限。未导出的底片保存在应用的私有、不参与备份的文件夹内。**卸载或清除应用数据会移除底片；系统相册里已经保存的成片不受影响。**
+原生 Java / CameraX，相机、接触印样、印放台三个界面。Android 10 (API 29) 起，编译及目标 API 均为 36（Android 16）。没有账号、网络权限、定位权限、麦克风权限、存储读取权限或分析服务。只有打开取景器才需要相机权限。未导出的底片保存在应用的私有、不参与备份的文件夹内。**卸载或清除应用数据会移除底片；系统相册里已经保存的成片不受影响。**
 
 ## 构建
 
-打开此 `android/` 目录（不是仓库根目录）。使用 JDK 17、Android SDK Platform 35 和 Build Tools 34.0.0。Gradle Wrapper 8.9 已包含小型启动器；第一次构建需要联网下载工具和 Maven 依赖，拍摄和印放不需要互联网。没有发布签名密钥或市场配置。开发 APK 用构建机的普通 debug 签名，与正式发布签名不同。
+打开此 `android/` 目录（不是仓库根目录）。使用 JDK 17、Android SDK Platform 36 和 Build Tools 35.0.0。Gradle Wrapper 8.13 已包含小型启动器；第一次构建需要联网下载工具和 Maven 依赖，拍摄和印放不需要互联网。没有发布签名密钥或市场配置。开发 APK 用构建机的普通 debug 签名，与正式发布签名不同。
 
 ```sh
 ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
@@ -16,7 +16,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Windows 使用 `gradlew.bat`。测试包括：8 种 EXIF 排列及旋转后的分区读取、PNG 解码与 CRC、真实 Android JPEG/PNG/EXIF 编解码、发布与取消、删除本地底片不动成片，以及从实际启动界面进出印样。仪器测试只制作合成测试图（含测试 GPS 的私有 JPEG 用来验证清理），短暂写入属于测试的系统相册行，再自行清除；不代替实拍。
 
-固定版本来源：[CameraX 1.4.2](https://developer.android.com/jetpack/androidx/releases/camera#1.4.2)、[Activity 1.9.3](https://developer.android.com/jetpack/androidx/releases/activity#1.9.3)、[AGP 8.7.3 与 JDK / Gradle 兼容表](https://developer.android.com/build/releases/agp-8-7-0-release-notes)、[Gradle 发布校验和](https://gradle.org/release-checksums/)。POSIX / Windows 启动脚本及 Wrapper JAR 来自 [Gradle v8.9.0](https://github.com/gradle/gradle/tree/v8.9.0)，Apache-2.0。JAR SHA-256：`498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17`；下载的 Gradle 二进制也固定了 SHA-256。
+固定版本来源：[CameraX 1.7.0](https://developer.android.com/jetpack/androidx/releases/camera#1.7.0)、[Activity 1.12.4](https://developer.android.com/jetpack/androidx/releases/activity#1.12.4)、[Core 1.17.0](https://developer.android.com/jetpack/androidx/releases/core#1.17.0)、[AGP 8.13.2 与 JDK / Gradle 兼容表](https://developer.android.com/build/releases/agp-8-13-0-release-notes)。POSIX / Windows 脚本及 Wrapper JAR 来自 [Gradle v8.13.0](https://github.com/gradle/gradle/tree/v8.13.0)，[许可证及上游告知](gradle/wrapper/legal/LICENSE.gradle.txt)。依 [Gradle 官方校验和](https://gradle.org/release-checksums/)，已核对 JAR SHA-256：`81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f`；`gradle-8.13-bin.zip` SHA-256：`20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78`。
 
 ## 拍摄与印放
 
@@ -31,7 +31,7 @@ Windows 使用 `gradlew.bat`。测试包括：8 种 EXIF 排列及旋转后的�
 - 流程使用单线程拍摄文件队列、独立串行取景、印放预览、发布工作线程。CameraX 丢旧帧；每次会话、配方和曝光生效均有新旧检查。纸面用仓库共用规格生成的 `PapergradeFilm`，不是只取亮度通道。
 - 私有负片在同一卷中以目录重命名发布。先写配方、JPEG 和完成标记；重启恢复已完成的底片、清理未拍完的临时项。没有易丢失的单一图库索引；原片与缩图分开。删除前再次确认。
 - 小图按解码采样率封顶；同一小色板计算大预览和四档试条。成片优先使用一个满足保守堆预算的解码缓存，大文件转为区域解码 + 像素分带 + PNG 流。无第二张全尺寸 ARGB 输出。MediaStore 的待发布行不会在写入期间公开，失败或取消会移除；重新启动只清理本应用已记录且仍未发布的行。[Android 共享媒体规范](https://developer.android.com/training/data-storage/shared/media)
-- 默认没有示例照片。界面支持系统大字、TalkBack 标签、横屏双栏、滚动控件、安全区域与返回键。无设备时仍可使用已有图库。
+- 默认没有示例照片。界面支持系统大字、TalkBack 标签、横屏双栏、滚动控件、安全区域与返回键。无设备时仍可使用已有图库。Android 16 上不选择退出全面屏布局：系统栏和刘海留白取自 WindowInsets，横竖构图按当前窗口宽高决定。相机根页空闲时由系统处理预测性返回；印样和印放通过 AndroidX 处理应用内返回。
 
 ## 真机验收（尚不能由静态检查代替）
 
@@ -40,3 +40,23 @@ Windows 使用 `gradlew.bat`。测试包括：8 种 EXIF 排列及旋转后的�
 3. 连拍、离开、锁屏、回前台、强制停止后冷启；逐张打开真实缩图，改配方再重开，原片不变。试条全部是同一张底片。检查不同镜头下测光、实际清晰度及中低端手机的取景帧率、功耗与发热。
 4. 导出最大尺寸竖拍与横拍；读取 PNG 的 IHDR 色型 0、相应旋转后的像素尺寸、无 GPS。中途取消、空间不足、重复导出及移除底片分别检查。设备相册中只有成功完成的公开成片。
 5. 用 TalkBack 及 200% 字号走过权限、快门、印样、试条、成片和删除确认。小屏 / 分屏应可滚动到所有按钮。无已验证实体设备记录前不声称发行就绪。
+
+6. API 36 另外用刘海、手势 / 三键导航、平板、分屏与变动宽高验证按钮安全区域及返回动画，确认旋转后布局与取景裁切一致。API 29 至少补测安装、权限和 MediaStore。参见 [Android 16 行为变更](https://developer.android.com/about/versions/16/behavior-changes-16)。
+
+### 发布前另行验收
+
+API 36 符合 [Google Play 新应用目标 API 门槛](https://support.google.com/googleplay/android-developer/answer/11926878)，不表示商店已审核或获准发布。将来发布前还需在真实设备完成以上验收，检查最终签名 AAB / APK 的合并权限、包名与上传签名，验证 [16 KB 页面兼容性](https://developer.android.com/guide/practices/page-sizes)（APK `zipalign -c -P 16 -v 4`、设备 `adb shell getconf PAGE_SIZE` 及真实运行），并完成适用的开发者核验、隐私/数据安全资料、封闭测试与商店审核。CameraX 1.7.0 官方 AAR 中已检查 64 位 JNI 的 ELF 段均至少按 16 KiB 对齐；未据此宣称最终签名包或设备通过。
+
+### 可选：模拟器相机全流程
+
+仅在**临时、已解锁的 Android Emulator**（例如 Pixel 6、Google APIs API 36、Linux x86_64 或 Apple Silicon arm64）运行，确保没有同时连接实体手机。后摄使用软件虚拟场景，前摄禁用；**不要使用宿主机摄像头**。示例：
+
+```sh
+emulator @Papergrade_API_36 -no-snapshot -camera-back emulated -camera-front none
+# 等系统完全启动、屏幕解锁后，在另一个 shell 的 android/ 目录运行：
+./gradlew :app:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=studio.papergrade.camera.VirtualCameraFlowTest \
+  -Pandroid.testInstrumentationRunnerArguments.papergradeVirtualCamera=true
+```
+
+测试未显式启用时跳过；启用后遇到非 Android Emulator、无后摄或不能提供黑白详情帧会失败。它只在受控模拟器中授予纸阶自己的相机权限，验证相机控件与系统栏 / 切口留白，并使用真实 CameraX 画面、触屏快门和印放控件，重建界面后读回新建的私有 JPEG，并验证成片尺寸、单通道、无 GPS、相册路径和底片 SHA-256 未变。它只清理已确认由本次测试新建的那一张底片和成片；测试机用完即弃。该测试不代表真机镜头、相机权限提示或冷启验收。

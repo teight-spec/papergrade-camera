@@ -1,7 +1,6 @@
 package studio.papergrade.camera;
 
 import android.content.Context;
-import android.content.res.Configuration;
 import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.Looper;
@@ -18,6 +17,7 @@ import androidx.camera.core.resolutionselector.AspectRatioStrategy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
 import androidx.camera.core.resolutionselector.ResolutionStrategy;
 import androidx.camera.lifecycle.ProcessCameraProvider;
+import androidx.core.content.ContextCompat;
 import com.google.common.util.concurrent.ListenableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -78,11 +78,12 @@ final class CameraRig {
             }
         };
     }
-    void start(FinderSurface surface,Recipe current) {
+    void start(FinderSurface surface,Recipe current,boolean wideWindow) {
         stop();long token=generation;
         finder=surface;recipe=current;shown=null;
         surface.begin(token,this::focus);surface.expect(current);
-        int rotation=surface.getDisplay()==null?activity.getWindowManager().getDefaultDisplay().getRotation():surface.getDisplay().getRotation();
+        Display display=surface.getDisplay();
+        int rotation=(display==null?ContextCompat.getDisplayOrDefault(activity):display).getRotation();
         shutterRotation=rotation;
         displays.registerDisplayListener(displayListener,main);
         if(pose.canDetectOrientation()) pose.enable();
@@ -106,8 +107,7 @@ final class CameraRig {
                 capture=new ImageCapture.Builder().setTargetRotation(rotation)
                         .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                         .setJpegQuality(96).setFlashMode(ImageCapture.FLASH_MODE_OFF).build();
-                boolean wide=activity.getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;
-                ViewPort port=new ViewPort.Builder(wide?new Rational(4,3):new Rational(3,4),rotation)
+                ViewPort port=new ViewPort.Builder(wideWindow?new Rational(4,3):new Rational(3,4),rotation)
                         .setScaleType(ViewPort.FILL_CENTER).build();
                 UseCaseGroup group=new UseCaseGroup.Builder().setViewPort(port).addUseCase(analysis).addUseCase(capture).build();
                 final long[] last={0};final Recipe[] delivered={null};final long[] seenExposure={-1};final boolean[] failed={false};

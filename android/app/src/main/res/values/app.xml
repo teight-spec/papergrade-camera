@@ -4,8 +4,6 @@
     <style name="PapergradeTheme" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowBackground">#171816</item>
-        <item name="android:statusBarColor">#171816</item>
-        <item name="android:navigationBarColor">#171816</item>
         <item name="android:colorAccent">#E99275</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>

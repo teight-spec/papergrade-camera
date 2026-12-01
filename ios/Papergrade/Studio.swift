@@ -29,6 +29,8 @@ struct Studio: View {
     @StateObject private var rig = CaptureRig()
     @State private var place: Place = .camera
     @State private var recipe = Recipe()
+    @State private var restoredFinder = false
+    @State private var finderTouched = false
     @State private var negatives: [Negative] = []
     @State private var selected: Negative?
     @State private var missingCount = 0
@@ -44,7 +46,7 @@ struct Studio: View {
             (light ? Ink.paper : Ink.black).ignoresSafeArea()
             switch place {
             case .camera:
-                CameraScreen(rig: rig, recipe: $recipe, count: negatives.count, archiving: archiving,
+                CameraScreen(rig: rig, recipe: Binding(get: { recipe }, set: { finderTouched = true; recipe = $0 }), count: negatives.count, archiving: archiving,
                              openSheet: { place = .sheet }, shutter: shoot)
             case .sheet:
                 ContactSheet(items: negatives, unreadable: missingCount, loading: loading, loadError: archiveError,
@@ -63,8 +65,26 @@ struct Studio: View {
         .preferredColorScheme(light ? .light : .dark)
         .tint(light ? Ink.darkRed : Ink.paper)
         .task {
+            if !restoredFinder {
+                let saved = (try? await NegativeArchive.shared.finderPreferences()) ?? Recipe()
+                // Do not replace a choice made while the tiny preference file was being read.
+                if !finderTouched { recipe = saved }
+                restoredFinder = true
+                rig.select(recipe); reconcileCamera()
+            }
             try? await NegativeArchive.shared.cleanStaging()
             await refresh()
+        }
+        .task(id: restoredFinder ? recipe : nil) {
+            let choice = recipe
+            guard restoredFinder else { return }
+            do {
+                try await NegativeArchive.shared.rememberFinder(choice)
+            } catch {
+                if !Task.isCancelled && finderTouched {
+                    notice = StudioNotice(title: "未能记住调配", detail: "本次取景不受影响。下次打开时可能不会保留这些选择。")
+                }
+            }
         }
         .onAppear { reconcileCamera() }
         .onChange(of: scene) { phase in
@@ -80,7 +100,7 @@ struct Studio: View {
         }
     }
 
-    private func reconcileCamera() { rig.setPresenting(place == .camera && scene == .active) }
+    private func reconcileCamera() { rig.setPresenting(restoredFinder && place == .camera && scene == .active) }
     private func refresh() async {
         revision &+= 1; let request = revision
         do {

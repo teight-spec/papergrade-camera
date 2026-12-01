@@ -4,7 +4,7 @@
 ## 可重复的实验
 1. Python 金样、控制点和粒度分布；生成双端代码后 clean diff。
 2. Swift 与 Java 核心回放分别作 147456 像素逐字节比对。Apple Image I/O 以可重复生成的原始色卡输出 16 种相纸与滤镜组合。图表不能证明传感器正确。
-3. Android JVM tests、原生 release 构建（无上架签名）和 instrumented-test APK 编译。可在 GitHub Actions 手动勾选 instrumented acceptance 启动临时模拟器；模拟器只检验软件假设，不证明物理镜头。
+3. Android JVM tests、原生 release 构建（无上架签名）和 instrumented-test APK 编译。main 推送运行临时模拟器；手动触发也可勾选 instrumented acceptance。虚拟后摄测试实际触摸快门、经 CameraX 采集、重新打开该张 JPEG 并导出相册 PNG，不使用真实摄像头；模拟器只检验软件假设，不证明物理镜头。
 4. Apple 编译 iPhone 与 simulator 两个 SDK；独立 Image I/O / 私有仓库测试；没有授权不创建/导入任何商店身份。构建日志必须对应具体 commit。
 
 ## 真实使用放行表
@@ -16,3 +16,8 @@
 - 实机计时：记录冷启动到首帧、快门到持久化、1200 万像素到导出、预览掉帧与发热，至少 30 次取 p50/p95；目标为首帧 p95 < 2s，快门落盘 p95 < 2s，交互不因处理图片卡住超过 100ms。指标是目标，不是测量结果。
 - 语音朗读、增大字体、单手触控、小屏、强光、相册百张滚动与内存压力；无障碍状态不可仅依赖颜色。
 - 分发：测试构建不是消费级安装包。Android 商业发布需受控 release 签名与升级演练；iOS 需合法签名与实际 TestFlight/商店或授权开发设备分发。未获所有者授权不代办证书、入驻付款或提审。
+
+## 当期商店构建条件，不等同于签名或获准上架
+2026-12-01 核对：[Google Play 新应用 target API](https://support.google.com/googleplay/android-developer/answer/11926878) 目前要求手机应用面向 API 36 或以上；[Apple 上传 SDK 要求](https://developer.apple.com/support/upcoming-requirements/requirement-20260428a) 要求 Xcode 26+ 及 iOS 26+ SDK。**编译环境与最低支持系统不是一回事**：本项目仍支持 Android 10+ 与 iOS 16+。CI 使用标准公开 runner 测试现代 SDK；无证书、不上传商店，也未完成应用审查。正式上传当日需要重新核对政策和数据声明。
+
+Android CI 还按[官方 16 KB 页规范](https://developer.android.com/guide/practices/page-sizes)检查 release APK 的 zip 边界和包内 64 位共享库的 PT_LOAD 对齐值；这是包结构检查，不可代替实际 16 KB 页设备试机。

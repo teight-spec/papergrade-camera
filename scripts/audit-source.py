@@ -12,7 +12,7 @@ for name in files:
     if len(data)>2_000_000: raise SystemExit(f'unexpected large file: {name}')
     if b'\0' not in data and risky.search(data.decode(errors='ignore')): raise SystemExit(f'inspect possible credential or personal path: {name}')
 wrapper=root/'android/gradle/wrapper/gradle-wrapper.jar'
-assert hashlib.sha256(wrapper.read_bytes()).hexdigest()=='498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17','unverified wrapper'
+assert hashlib.sha256(wrapper.read_bytes()).hexdigest()=='81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f','unverified wrapper'
 ns='{http://schemas.android.com/apk/res/android}'; tools='{http://schemas.android.com/tools}'
 manifest=ET.parse(root/'android/app/src/main/AndroidManifest.xml').getroot()
 perms={el.attrib[ns+'name'] for el in manifest.findall('uses-permission') if el.get(tools+'node')!='remove'}

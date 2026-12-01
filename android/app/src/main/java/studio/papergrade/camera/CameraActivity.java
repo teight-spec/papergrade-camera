@@ -6,7 +6,6 @@ import android.content.*;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
-import android.graphics.Insets;
 import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
@@ -16,6 +15,11 @@ import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -41,6 +45,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     private final Button[] cameraPapers=new Button[4];
     private ExposureStore store;private PrintPublisher publisher;private CameraRig rig;
     private SharedPreferences prefs;private ActivityResultLauncher<String> permission;
+    private OnBackPressedCallback inAppBack;
     private Recipe live,lab,proofed;
     private ExposureStore.Shot shot;
     private int screen=CAMERA,viewEpoch;
@@ -71,10 +76,12 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
             prefs.edit().putBoolean("blocked",!yes && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)).apply();
             if(resumed && screen==CAMERA)startOrExplain();
         });
-        host=new FrameLayout(this);host.setBackgroundColor(INK);setContentView(host);insets();
-        getOnBackPressedDispatcher().addCallback(this,new OnBackPressedCallback(true){
+        host=new FrameLayout(this);host.setBackgroundColor(INK);
+        configureInsets();setContentView(host);ViewCompat.requestApplyInsets(host);
+        inAppBack=new OnBackPressedCallback(false){
             @Override public void handleOnBackPressed(){back();}
-        });
+        };
+        getOnBackPressedDispatcher().addCallback(this,inAppBack);
         DISK.execute(()->{try {store.init();}catch(IOException ignored){/* Next real operation reports it. */}});
         PUBLISH.execute(()->publisher.recover());
         if(saved!=null && saved.getInt("screen",CAMERA)!=CAMERA) {
@@ -83,22 +90,18 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
             if(saved.getInt("screen")==PRINT && id!=null)openById(id);
         }else camera();
     }
-    private void insets() {
-        if(Build.VERSION.SDK_INT>=30)getWindow().setDecorFitsSystemWindows(false);
-        else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|
-                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
-        host.setOnApplyWindowInsetsListener((v,i)->{
-            if(Build.VERSION.SDK_INT>=30) {
-                Insets bars=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
-                v.setPadding(bars.left,bars.top,bars.right,bars.bottom);
-            }else {
-                int l=i.getSystemWindowInsetLeft(),t=i.getSystemWindowInsetTop(),r=i.getSystemWindowInsetRight(),b=i.getSystemWindowInsetBottom();
-                DisplayCutout cut=i.getDisplayCutout();
-                if(cut!=null){l=Math.max(l,cut.getSafeInsetLeft());t=Math.max(t,cut.getSafeInsetTop());r=Math.max(r,cut.getSafeInsetRight());b=Math.max(b,cut.getSafeInsetBottom());}
-                v.setPadding(l,t,r,b);
-            }
-            return i;
-        });host.requestApplyInsets();
+    private void configureInsets() {
+        // API 36 enforces edge-to-edge. The window stays dark behind both system bars while
+        // interactive content is inset from bars and side/notch cutouts on every OS we support.
+        WindowCompat.enableEdgeToEdge(getWindow());
+        WindowInsetsControllerCompat bars=WindowCompat.getInsetsController(getWindow(),host);
+        bars.setAppearanceLightStatusBars(false);
+        bars.setAppearanceLightNavigationBars(false);
+        ViewCompat.setOnApplyWindowInsetsListener(host,(v,insets)->{
+            Insets safe=insets.getInsets(WindowInsetsCompat.Type.systemBars()|WindowInsetsCompat.Type.displayCutout());
+            v.setPadding(safe.left,safe.top,safe.right,safe.bottom);
+            return insets;
+        });
     }
     @Override protected void onResume(){super.onResume();resumed=true;if(screen==CAMERA)startOrExplain();}
     @Override protected void onPause(){resumed=false;rig.stop();super.onPause();}
@@ -113,7 +116,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         super.onSaveInstanceState(out);
     }
     @Override public void onConfigurationChanged(Configuration config) {
-        super.onConfigurationChanged(config);host.requestApplyInsets();
+        super.onConfigurationChanged(config);ViewCompat.requestApplyInsets(host);
         if(screen==CAMERA && capturing){reflowAfterCapture=true;return;}
         if(screen==CAMERA)camera();else if(screen==SHEET)sheet();else if(shot!=null)print();
     }
@@ -122,10 +125,14 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     private boolean wide(){return getResources().getConfiguration().screenWidthDp>getResources().getConfiguration().screenHeightDp;}
     private void startPage(int which,boolean light) {
         viewEpoch++;if(adapter!=null){adapter.active=false;adapter=null;}
-        cancelProof();rig.stop();screen=which;host.removeAllViews();
+        cancelProof();rig.stop();screen=which;updateBackRouting();host.removeAllViews();
         if(which!=PRINT){stripRecipe=null;stripId=null;shot=null;plate=null;plateId=null;proofed=null;exported=null;printMessage="";}
         page=ui.col();page.setBackgroundColor(light?PAPER:INK);
         host.addView(page,new FrameLayout.LayoutParams(MATCH,MATCH));
+    }
+    private void updateBackRouting() {
+        // Let the system own predictive back-to-home on the camera root while idle.
+        if(inAppBack!=null)inAppBack.setEnabled(screen!=CAMERA || capturing);
     }
     private void back() {
         if(screen==PRINT && exporting) {
@@ -191,7 +198,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         }
         if(prefs.getBoolean("blocked",false))prefs.edit().putBoolean("blocked",false).apply();
         overlay("正在打开镜头","等待第一帧黑白画面",null,null);
-        rig.start(finder,live);
+        rig.start(finder,live,wide());
     }
     private void overlay(String title,String reason,String action,Runnable tap) {
         overlay.setVisibility(View.VISIBLE);overlay.removeAllViews();overlay.setBackgroundColor(0xff1b1c19);overlay.setClickable(true);
@@ -215,6 +222,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
             cameraStatus.setText((front?"前置 · 非镜像":"黑白取景")+"   /   "+Recipe.FILTERS[live.filter]+" · "+Recipe.GRAINS[live.grain]);
     }
     private void updateCameraControls() {
+        updateBackRouting();
         if(shutter==null)return;
         ui.enabled(shutter,rig.ready() && !capturing && resumed);ui.enabled(settingsButton,!capturing);ui.enabled(contactButton,!capturing);
         CameraRig.Bias bias=rig.bias();

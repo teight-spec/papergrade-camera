@@ -6,6 +6,7 @@ import android.graphics.BitmapRegionDecoder;
 import android.graphics.ColorSpace;
 import android.graphics.Rect;
 import android.media.ExifInterface;
+import android.os.Build;
 import java.io.File;
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -129,7 +130,10 @@ final class Darkroom {
                     try {full=BitmapFactory.decodeFile(jpeg.getAbsolutePath(),colors());}
                     catch (OutOfMemoryError ignored) { /* Region decoder is the bounded fallback. */ }
                 }
-                if(full==null) regions=BitmapRegionDecoder.newInstance(jpeg.getAbsolutePath(),false);
+                if(full==null) {
+                    String path=jpeg.getAbsolutePath();
+                    regions=Build.VERSION.SDK_INT>=31?BitmapRegionDecoder.newInstance(path):BitmapRegionDecoder.newInstance(path,false);
+                }
                 if(full==null && regions==null) throw new IOException("无法读取底片分区");
                 int last=-1;
                 for(int y0=0;y0<height;y0+=rows) {
