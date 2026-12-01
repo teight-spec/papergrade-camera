@@ -46,6 +46,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -266,45 +267,94 @@ public final class VirtualCameraFlowTest {
     }
 
     private static void assertRealMonoPreview(ActivityScenario<CameraActivity> camera) throws Exception {
-        int[] last={-1,0,0}; // PixelCopy status, nonneutral pixels and luminance spread.
+        String[] last={"no surface"};
         try{
-            await("CameraX finder buffer containing actual achromatic scene detail",9000,()->{
-            Bitmap frame=Bitmap.createBitmap(128,128,Bitmap.Config.ARGB_8888);
-            CountDownLatch copied=new CountDownLatch(1);
-            AtomicReference<Integer> result=new AtomicReference<>();
-            boolean started=Boolean.TRUE.equals(read(camera,root->{
-                FinderSurface f=(FinderSurface)find(root,v->v instanceof FinderSurface);
-                if(f==null || !f.getHolder().getSurface().isValid())return false;
-                // Copy the interior of the fitted 4:3 frame, not the near-black surface bars.
-                int width=f.getWidth(),height=f.getHeight();
-                Configuration configuration=f.getResources().getConfiguration();
-                boolean wide=configuration.screenWidthDp>configuration.screenHeightDp;
-                int aw=wide?4:3,ah=wide?3:4;
-                float scale=Math.min((float)width/aw,(float)height/ah);
-                int dx=Math.round((width-.78f*aw*scale)/2),dy=Math.round((height-.78f*ah*scale)/2);
-                Rect center=new Rect(dx,dy,width-dx,height-dy);
-                if(center.isEmpty())return false;
-                try {
-                    PixelCopy.request(f,center,frame,code->{result.set(code);copied.countDown();},new Handler(Looper.getMainLooper()));
-                    return true;
-                }catch(IllegalArgumentException noBufferYet){return false;}
-            }));
-            if(started && !copied.await(2,TimeUnit.SECONDS))return null; // Do not recycle a pending copy target.
-            try{
-                if(!started)return null;
-                last[0]=result.get();
-                if(last[0]!=PixelCopy.SUCCESS)return null;
-                int[] stats=monoStats(frame);
-                last[1]=stats[0];last[2]=stats[1];
-                // This excludes the empty near-black backdrop, a flat stub and an RGB fallback.
-                return stats[0]<=8 && stats[1]>=12?Boolean.TRUE:null;
-            }finally{frame.recycle();}
+            FinderReadout proof=await("rendered finder with true gray channels and scene detail",9000,()->{
+                Bitmap frame=Bitmap.createBitmap(128,128,Bitmap.Config.ARGB_8888);
+                CountDownLatch copied=new CountDownLatch(1);
+                AtomicReference<Integer> result=new AtomicReference<>();
+                Rect nativeFrame=new Rect();
+                Rect sceneInCopy=new Rect();
+                boolean started=Boolean.TRUE.equals(read(camera,root->{
+                    FinderSurface f=(FinderSurface)find(root,v->v instanceof FinderSurface);
+                    if(f==null || !f.getHolder().getSurface().isValid())return false;
+                    nativeFrame.set(f.getHolder().getSurfaceFrame());
+                    int width=nativeFrame.width(),height=nativeFrame.height();
+                    if(width<=0 || height<=0)return false;
+                    Configuration cfg=f.getResources().getConfiguration();
+                    boolean wide=cfg.screenWidthDp>cfg.screenHeightDp;
+                    int aw=wide?4:3,ah=wide?3:4;
+                    float scale=Math.min((float)width/aw,(float)height/ah);
+                    int dx=Math.round((width-.70f*aw*scale)*frame.getWidth()/(2f*width));
+                    int dy=Math.round((height-.70f*ah*scale)*frame.getHeight()/(2f*height));
+                    sceneInCopy.set(dx,dy,frame.getWidth()-dx,frame.getHeight()-dy);
+                    if(sceneInCopy.isEmpty())return false;
+                    try {
+                        // Copy the real displayed/post-conversion surface, including its matte.
+                        // Never inspect FinderSurface's pre-surface paper-engine/arithmetic bitmap.
+                        PixelCopy.request(f.getHolder().getSurface(),null,frame,
+                                code->{result.set(code);copied.countDown();},new Handler(Looper.getMainLooper()));
+                        return true;
+                    }catch(IllegalArgumentException noBufferYet){return false;}
+                }));
+                if(started && !copied.await(2,TimeUnit.SECONDS)){
+                    last[0]="PixelCopy callback timed out";return null; // target may still be used.
+                }
+                try{
+                    if(!started)return null;
+                    int status=result.get();
+                    last[0]="PixelCopy "+status+", surface "+nativeFrame.toShortString()+", interior "+sceneInCopy.toShortString();
+                    if(status!=PixelCopy.SUCCESS)return null;
+                    FinderReadout seen=new FinderReadout(frame,sceneInCopy);
+                    last[0]+=", "+seen;
+                    return seen.neutral==seen.total && seen.opaque==seen.total
+                            && seen.span>=12 && seen.bands>=3?seen:null;
+                }finally{frame.recycle();}
             });
+            System.out.println("Papergrade virtual finder: "+proof);
         }catch(AssertionError e){
-            throw new AssertionError("Virtual finder never copied neutral scene detail (PixelCopy "+last[0]
-                    +", non-neutral samples "+last[1]+", span "+last[2]+")",e);
+            throw new AssertionError("Virtual finder did not present opaque neutral scene detail ("+last[0]+")",e);
         }
-        System.out.println("Papergrade virtual finder: "+last[1]+" nonneutral samples, grayscale span "+last[2]);
+    }
+    private static final class FinderReadout{
+        final int total,neutral,opaque,span,bands,maxDelta;
+        final Set<String> offNeutral=new LinkedHashSet<>();
+        FinderReadout(Bitmap frame,Rect interior){
+            int w=frame.getWidth(),h=frame.getHeight(),n=0,a=0,worst=0;
+            total=w*h;
+            int[] pixels=new int[total],tones=new int[256];
+            frame.getPixels(pixels,0,w,0,0,w,h);
+            for(int y=0,i=0;y<h;y++)for(int x=0;x<w;x++,i++){
+                int p=pixels[i],r=(p>>>16)&255,g=(p>>>8)&255,b=p&255;
+                int delta=Math.max(r,Math.max(g,b))-Math.min(r,Math.min(g,b));
+                if(delta==0)n++;
+                else if(offNeutral.size()<10)offNeutral.add(String.format(Locale.ROOT,"#%06X",p&0xffffff));
+                worst=Math.max(worst,delta);
+                if((p>>>24)==255)a++;
+                if(interior.contains(x,y))tones[r]++;
+            }
+            neutral=n;opaque=a;maxDelta=worst;
+            // Ignore extreme/edge samples. A blank frame or a matte edge cannot supply multiple
+            // well-populated interior tone bands even if its single brightest pixel is white.
+            int population=interior.width()*interior.height();
+            span=percentile(tones,population*95/100)-percentile(tones,population*5/100);
+            int distinct=0;
+            for(int band=0;band<16;band++){
+                int mass=0;
+                for(int tone=band*16;tone<(band+1)*16;tone++)mass+=tones[tone];
+                if(mass>=Math.max(12,population/100))distinct++;
+            }
+            bands=distinct;
+        }
+        private static int percentile(int[] histogram,int rank){
+            int count=0;
+            for(int i=0;i<histogram.length;i++)if((count+=histogram[i])>rank)return i;
+            return 255;
+        }
+        @Override public String toString(){
+            return (total-neutral)+"/"+total+" non-neutral, max channel delta "+maxDelta
+                    +", examples "+offNeutral+", opaque "+opaque+", indoor-scene percentile span "+span+", bands "+bands;
+        }
     }
     private static int[] monoStats(Bitmap b){
         int nonGray=0,low=255,high=0;

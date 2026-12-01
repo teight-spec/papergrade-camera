@@ -35,9 +35,12 @@ final class FinderSurface extends SurfaceView implements SurfaceHolder.Callback 
     }
     FinderSurface(Context c) {
         super(c);
+        // SurfaceView defaults to RGB_565. Its unequal per-channel precision can tint neutral
+        // ARGB pixels after quantization (before display/PixelCopy); use equal 8-bit channels.
+        getHolder().setFormat(PixelFormat.RGBA_8888);
         getHolder().addCallback(this);setClickable(true);setFocusable(true);
         setContentDescription("黑白取景器。点按画面中的位置对焦，双击可在中央对焦。");
-        markPaint.setColor(0xfffaf6e7);markPaint.setStyle(Paint.Style.STROKE);
+        markPaint.setColor(0xfff6f6f6);markPaint.setStyle(Paint.Style.STROKE);
         markPaint.setStrokeWidth(Math.max(2,getResources().getDisplayMetrics().density));
     }
     void begin(long generation,Focus listener){active=generation;focus=listener;drawn=null;}
@@ -102,7 +105,7 @@ final class FinderSurface extends SurfaceView implements SurfaceHolder.Callback 
         try {
             c=getHolder().lockCanvas();
             if(c==null) return false;
-            c.drawColor(0xff10110f);
+            c.drawColor(0xff101010);
             if(active!=generation || expected!=recipe || !available) return false;
             float s=Math.min((float)c.getWidth()/map.w,(float)c.getHeight()/map.h);
             float ww=s*map.w,hh=s*map.h,l=(c.getWidth()-ww)/2,t=(c.getHeight()-hh)/2;

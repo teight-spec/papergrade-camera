@@ -149,7 +149,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         LinearLayout body=new LinearLayout(this);
         body.setOrientation(horizontal?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
         page.addView(body,ui.weight(false));
-        finderStage=new FrameLayout(this);finderStage.setBackgroundColor(0xff10110f);
+        finderStage=new FrameLayout(this);finderStage.setBackgroundColor(0xff101010);
         finder=new FinderSurface(this);finderStage.addView(finder,new FrameLayout.LayoutParams(MATCH,MATCH));
         overlay=new FrameLayout(this);finderStage.addView(overlay,new FrameLayout.LayoutParams(MATCH,MATCH));
         body.addView(finderStage,ui.weight(horizontal));
