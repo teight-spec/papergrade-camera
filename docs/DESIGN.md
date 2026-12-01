@@ -1,0 +1,19 @@
+# Papergrade / 纸阶 · product and acceptance contract
+
+## What the camera is for
+Take the first picture before you tune a single control. See a translation into silver-like tones, expose once, make several prints without altering the private negative. Papergrade is not a pack of named presets, a color camera or a cloud gallery. A phone capture is a developed color JPEG, not a chemically measured film stock or a raw negative. Original paper grades, channel responses and grain are creative interpretations.
+
+## Three places
+**Camera:** near-black instrument panel, small PAPERGRADE wordmark, single light source (live monochrome finder); a physical circular shutter dead centre at bottom; a short paper selector above it; a quieter contact-sheet affordance. Flat editorial type, cream grey paper, small vermilion registration accent. No fake camera dashboard, texture over controls, promo feed, account, GPS, microphone nor onboarding tour. Begin with Silver / 银盐 (neutral) paper.
+**Contact sheet:** real local exposures (never bundled demo shots); durable originals, fast thumbnails, storage deletion with confirmation. Original stays private, no automatic upload or camera-roll noise.
+**Print:** develop a chosen exposure non-destructively. Paper is a tonal response; a lens filter changes relative tones of scene colors; grain adjusts the surface, not the color. Save only the developed result to Photos/Pictures with no source GPS metadata. Report success only after the write commits; offer retry when permission/write failed. Exporting, deleting a local exposure, and deleting an already exported system photo are distinct.
+
+## Optics and paper constitution
+- Paper 0 Standard (银盐): luminous mids, modest shoulder; 1 Soft (雾面): lifted toe, calm mids; 2 Hard (硬调): deep toe and early shoulder; 3 Archive (纤维): anchored midtones and compressed whites. Name indices fixed.
+- Filter 0 Neutral (全色), 1 Yellow (黄镜), 2 Red (红镜), 3 Green (绿镜). All spectral mixes preserve neutral greys. Deterministic, restrained original grain, zero / fine / coarse. Stable seed per exposure. RGB-to-grayscale operates in linear light, encodes back to sRGB, then applies a measured, monotonic tone curve. Both apps use generated Swift/Java tables from one reviewed specification; no downloaded LUTs. All public exports truly achromatic.
+- Frame ratio for review/export follows captured image; viewfinder must match shown framing or visibly indicate crop. Keep source orientation corrected; never overwrite a negative. Bind preview and saved settings, drop stale frames, release the sensor in background.
+- Device-specific items (frame cadence, glass differences, tone/noise in physical scenes, OS permission prompts, screen reader, thermal and save behavior) require lab evidence. Code or test vectors alone cannot authorize a public binary release.
+
+## Technology choice and gate
+Two native shells, no embedded website. Compare: web/PWA camera capture can omit real photo pipeline; cross-platform plugins still need two native integrations for orientation, real hardware capture and Photos. Native AVFoundation & PhotoKit; Android CameraX or native Camera2 & MediaStore. A generated image pipeline specification prevents design drift while keeping device glue inspectable. Android 10+, iOS 16+ deployment (raise only with rationale). App icons original procedural aperture/step mark, system fonts. No external analytics/ads/network. Core footprint small.
+**Gates:** first photo after granting only Camera; denied/revoked permissions recover; reliable capture/busy/error state; force-quit then reopen previous exposures; save known monochrome with dimensions/orientation and no GPS; repeat print without replacing source; single/empty/error states readable; VoiceOver/TalkBack and enlarged type; exports compared to canonical vectors and tested native software; real-device sharpness/framing/latency test per platform; signing/install evidence before any “ready to install” claim.
