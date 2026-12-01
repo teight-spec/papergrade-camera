@@ -1,0 +1,82 @@
+import Foundation
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
+
+enum Darkroom {
+    static let maxSide = 4096
+    static let maxPixels = 12_582_912
+    static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+
+    private static func source(_ url: URL) throws -> CGImageSource {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { throw StudioError.badSource }
+        return src
+    }
+    private static func geometry(_ src: CGImageSource) throws -> (w: Int, h: Int, orientation: Int) {
+        guard CGImageSourceGetCount(src) > 0, let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int,
+              (1...100_000).contains(w), (1...100_000).contains(h) else { throw StudioError.badSource }
+        return (w,h,p[kCGImagePropertyOrientation] as? Int ?? 1)
+    }
+    static func dimensions(data: Data) throws -> (Int,Int) {
+        guard let src = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetType(src) as String? == UTType.jpeg.identifier else { throw StudioError.badSource }
+        let g = try geometry(src)
+        return (5...8).contains(g.orientation) ? (g.h,g.w) : (g.w,g.h)
+    }
+    static func cappedSide(width: Int, height: Int, requested: Int) -> Int {
+        let side = max(width,height)
+        let scale = min(1.0, sqrt(Double(maxPixels) / (Double(width)*Double(height))))
+        var limit = max(1, min(maxSide, requested, Int(floor(Double(side)*scale))))
+        // Image I/O may round the short edge up by a pixel.
+        while limit > 1 && limit * Int(ceil(Double(min(width,height))*Double(limit)/Double(side))) > maxPixels { limit -= 1 }
+        return limit
+    }
+    static func decode(at url: URL, maximumSide: Int) throws -> CGImage {
+        let src = try source(url), g = try geometry(src)
+        let limit = cappedSide(width: g.w, height: g.h, requested: maximumSide)
+        let options: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: limit,
+            kCGImageSourceShouldCacheImmediately: true]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary),
+              image.width <= limit, image.height <= limit else { throw StudioError.badSource }
+        return image
+    }
+
+    // One opaque RGBA sRGB bitmap. Core Graphics color-manages the source profile on draw.
+    // The canonical integer transform writes three strictly equal sRGB codes in place.
+    static func positive(_ image: CGImage, film: PapergradeFilm) throws -> CGImage {
+        let w = image.width, h = image.height
+        guard w > 0, h > 0, max(w,h) <= maxSide, w*h <= maxPixels,
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4,
+                space: sRGB, bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue),
+              let base = ctx.data?.assumingMemoryBound(to: UInt8.self) else { throw StudioError.badSource }
+        ctx.interpolationQuality = .none
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        for y in 0..<h {
+            if y.isMultiple(of: 32) { try Task.checkCancellation() }
+            var p = base.advanced(by: y*ctx.bytesPerRow)
+            for x in 0..<w {
+                let v = film.gray(p[0], p[1], p[2], x: x, y: y)
+                p[0] = v; p[1] = v; p[2] = v; p += 4
+            }
+        }
+        guard let output = ctx.makeImage() else { throw StudioError.badSource }
+        return output
+    }
+    static func render(at url: URL, recipe: Recipe, seed: UInt32, maximumSide: Int) throws -> CGImage {
+        guard recipe.valid else { throw StudioError.metadata }
+        try Task.checkCancellation()
+        let image = try decode(at: url, maximumSide: maximumSide)
+        return try positive(image, film: PapergradeFilm(paper: recipe.paper, filter: recipe.filter, grain: recipe.grain, seed: seed))
+    }
+    static func write(_ image: CGImage, to url: URL, png: Bool) throws {
+        // A fresh destination receives only our developed pixels. Do not copy the source
+        // CGImageSource, EXIF/IPTC/XMP/GPS, date, orientation, preview, or maker dictionary.
+        let type = png ? UTType.png.identifier : UTType.jpeg.identifier
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type as CFString, 1, nil) else { throw StudioError.write }
+        let properties: [CFString:Any] = png ? [:] : [kCGImageDestinationLossyCompressionQuality: 0.87]
+        CGImageDestinationAddImage(dest, image, properties as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { throw StudioError.write }
+    }
+}

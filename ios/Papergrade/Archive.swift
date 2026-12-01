@@ -1,0 +1,207 @@
+import Foundation
+import CoreGraphics
+
+struct Recipe: Codable, Equatable, Hashable {
+    var paper = 0
+    var filter = 0
+    var grain = 0
+
+    static let papers = ["银盐", "雾面", "硬调", "纤维"]
+    static let filters = ["全色", "黄镜", "红镜", "绿镜"]
+    static let grains = ["无", "细粒", "粗粒"]
+    var valid: Bool { Self.papers.indices.contains(paper) && Self.filters.indices.contains(filter) && Self.grains.indices.contains(grain) }
+    var label: String { valid ? [Self.papers[paper], Self.filters[filter], Self.grains[grain]].joined(separator: " · ") : "无法读取配方" }
+}
+
+struct Negative: Identifiable, Codable, Hashable {
+    let version: Int
+    let id: UUID
+    let date: Date
+    let seed: UInt32
+    let sourceWidth: Int
+    let sourceHeight: Int
+    var recipe: Recipe
+    var thumbnail: UUID
+    var number: String { String(id.uuidString.prefix(6)) }
+}
+
+struct Inventory {
+    let negatives: [Negative]
+    let unreadable: Int
+}
+
+enum StudioError: LocalizedError {
+    case badSource, write, metadata, missing, photoDenied, photoRestricted, shot, interrupted
+    var errorDescription: String? {
+        switch self {
+        case .badSource: return "无法显影：底片图像损坏或尺寸不受支持。"
+        case .write: return "写入未完成。请检查剩余储存空间后重试。"
+        case .metadata: return "这张底片的配方记录无法读取，原文件未被改动。"
+        case .missing: return "找不到这张底片。请返回接触印样重新选择。"
+        case .photoDenied: return "没有添加照片的权限。可在「设置」中允许纸阶添加照片，再回来重试。"
+        case .photoRestricted: return "系统限制了添加照片，未保存到系统相册。"
+        case .shot: return "这次曝光没有完成。请重试。"
+        case .interrupted: return "相机已暂停，这次曝光未存入底片册。"
+        }
+    }
+}
+
+// All archive/preview/export work is serialized here; at most one large still is decoded at a time.
+// One directory per negative, no global database. A failed write can never replace a source image.
+actor NegativeArchive {
+    static let shared = NegativeArchive()
+    private let fm = FileManager.default
+    private let rootOverride: URL?
+    init(root: URL? = nil) { self.rootOverride = root }
+
+    private func root() throws -> URL {
+        let url: URL
+        if let rootOverride { url = rootOverride }
+        else {
+            let base = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            url = base.appendingPathComponent("Papergrade/Negatives", isDirectory: true)
+        }
+        try fm.createDirectory(at: url, withIntermediateDirectories: true)
+        #if os(iOS)
+        var mutable = url, values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try mutable.setResourceValues(values)
+        try fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
+        #endif
+        return url
+    }
+    private func printCache() throws -> URL {
+        let base = rootOverride ?? fm.temporaryDirectory
+        let url = base.appendingPathComponent(".papergrade-prints", isDirectory: true)
+        try fm.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+    private func folder(_ id: UUID) throws -> URL {
+        try root().appendingPathComponent(id.uuidString, isDirectory: true)
+    }
+    private func negativeURL(_ directory: URL) -> URL { directory.appendingPathComponent("negative.jpg") }
+    private func cardURL(_ directory: URL) -> URL { directory.appendingPathComponent("card.json") }
+    private func thumbURL(_ directory: URL, _ id: UUID) -> URL { directory.appendingPathComponent("proof-\(id.uuidString).jpg") }
+
+    private func read(_ directory: URL, id: UUID) throws -> Negative {
+        let card = try JSONDecoder().decode(Negative.self, from: Data(contentsOf: cardURL(directory)))
+        guard card.id == id, card.version == 1, card.recipe.valid,
+              card.sourceWidth > 0, card.sourceHeight > 0,
+              fm.fileExists(atPath: negativeURL(directory).path) else { throw StudioError.metadata }
+        return card
+    }
+
+    func inventory() throws -> Inventory {
+        var negatives: [Negative] = [], unreadable = 0
+        let entries = try fm.contentsOfDirectory(at: root(), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        for entry in entries {
+            guard let id = UUID(uuidString: entry.lastPathComponent) else { continue }
+            do { negatives.append(try read(entry, id: id)) }
+            catch { unreadable += 1 } // Never destroy a damaged exposure while scanning the sheet.
+        }
+        return Inventory(negatives: negatives.sorted { $0.date > $1.date }, unreadable: unreadable)
+    }
+
+    // Safe to run at launch, on this single actor, before any new capture. A visible UUID
+    // directory is committed; only hidden staging/trash folders with a valid UUID are reaped.
+    func cleanStaging() throws {
+        if let cache = try? printCache(), let prints = try? fm.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil) {
+            for file in prints where file.pathExtension == "png" && UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil {
+                try? fm.removeItem(at: file)
+            }
+        }
+        let entries = try fm.contentsOfDirectory(at: root(), includingPropertiesForKeys: nil)
+        for entry in entries {
+            let name = entry.lastPathComponent
+            for prefix in [".stage-", ".trash-"] where name.hasPrefix(prefix) {
+                if UUID(uuidString: String(name.dropFirst(prefix.count))) != nil { try? fm.removeItem(at: entry) }
+            }
+            if let id = UUID(uuidString: name), let current = try? read(entry, id: id),
+               let children = try? fm.contentsOfDirectory(at: entry, includingPropertiesForKeys: nil) {
+                let keep = thumbURL(entry, current.thumbnail).lastPathComponent
+                for child in children {
+                    let n = child.lastPathComponent
+                    if n != keep, n.hasPrefix("proof-"), n.hasSuffix(".jpg"), UUID(uuidString: String(n.dropFirst(6).dropLast(4))) != nil {
+                        try? fm.removeItem(at: child)
+                    }
+                }
+            }
+        }
+    }
+
+    func expose(jpeg: Data, recipe: Recipe, seed: UInt32) throws -> Negative {
+        guard recipe.valid else { throw StudioError.metadata }
+        let dimensions = try Darkroom.dimensions(data: jpeg)
+        let id = UUID(), thumbnail = UUID(), directory = try root()
+        let stage = directory.appendingPathComponent(".stage-\(id.uuidString)", isDirectory: true)
+        try fm.createDirectory(at: stage, withIntermediateDirectories: false)
+        defer { if fm.fileExists(atPath: stage.path) { try? fm.removeItem(at: stage) } }
+        let src = negativeURL(stage)
+        try jpeg.write(to: src, options: .atomic)
+        let card = Negative(version: 1, id: id, date: Date(), seed: seed, sourceWidth: dimensions.0,
+                            sourceHeight: dimensions.1, recipe: recipe, thumbnail: thumbnail)
+        try makeProof(card, directory: stage)
+        try JSONEncoder().encode(card).write(to: cardURL(stage), options: .atomic)
+        try fm.moveItem(at: stage, to: directory.appendingPathComponent(id.uuidString, isDirectory: true))
+        return card
+    }
+
+    private func makeProof(_ n: Negative, directory: URL) throws {
+        let image = try Darkroom.render(at: negativeURL(directory), recipe: n.recipe, seed: n.seed, maximumSide: 352)
+        try Darkroom.write(image, to: thumbURL(directory, n.thumbnail), png: false)
+    }
+    func thumbnail(_ n: Negative) throws -> CGImage {
+        let directory = try folder(n.id)
+        let current = try read(directory, id: n.id)
+        let url = thumbURL(directory, current.thumbnail)
+        if !fm.fileExists(atPath: url.path) { try makeProof(current, directory: directory) }
+        return try Darkroom.decode(at: url, maximumSide: 352)
+    }
+    func preview(_ id: UUID, recipe: Recipe) throws -> CGImage {
+        let directory = try folder(id), current = try read(directory, id: id)
+        return try Darkroom.render(at: negativeURL(directory), recipe: recipe, seed: current.seed, maximumSide: 1080)
+    }
+
+    func testStrip(_ id: UUID, filter: Int, grain: Int) throws -> [CGImage] {
+        let directory = try folder(id), card = try read(directory, id: id)
+        let source = try Darkroom.decode(at: negativeURL(directory), maximumSide: 220)
+        return try Recipe.papers.indices.map { paper in
+            try Task.checkCancellation()
+            return try Darkroom.positive(source, film: PapergradeFilm(paper: paper, filter: filter, grain: grain, seed: card.seed))
+        }
+    }
+
+    // Thumbnail first; card.json's atomic exchange is the commit. The previous card remains
+    // usable if preparation fails, and the previous thumbnail is only removed after commit.
+    func remember(_ id: UUID, recipe: Recipe) throws -> Negative {
+        guard recipe.valid else { throw StudioError.metadata }
+        let directory = try folder(id)
+        var card = try read(directory, id: id)
+        guard card.recipe != recipe else { return card }
+        let old = thumbURL(directory, card.thumbnail)
+        card.recipe = recipe; card.thumbnail = UUID()
+        do {
+            try makeProof(card, directory: directory)
+            try JSONEncoder().encode(card).write(to: cardURL(directory), options: .atomic)
+        } catch {
+            try? fm.removeItem(at: thumbURL(directory, card.thumbnail)); throw error
+        }
+        try? fm.removeItem(at: old)
+        return card
+    }
+    func makePrint(_ id: UUID, recipe: Recipe) throws -> URL {
+        let directory = try folder(id), card = try read(directory, id: id)
+        let image = try Darkroom.render(at: negativeURL(directory), recipe: recipe, seed: card.seed, maximumSide: Darkroom.maxSide)
+        try Task.checkCancellation()
+        let url = try printCache().appendingPathComponent("\(UUID().uuidString).png")
+        do { try Darkroom.write(image, to: url, png: true); try Task.checkCancellation(); return url }
+        catch { try? fm.removeItem(at: url); throw error }
+    }
+    func delete(_ id: UUID) throws {
+        let directory = try folder(id), base = try root()
+        guard fm.fileExists(atPath: directory.path) else { throw StudioError.missing }
+        let trash = base.appendingPathComponent(".trash-\(UUID().uuidString)", isDirectory: true)
+        try fm.moveItem(at: directory, to: trash) // Logical removal is atomic.
+        try? fm.removeItem(at: trash)
+    }
+}

@@ -1,0 +1,204 @@
+import SwiftUI
+import UIKit
+
+private enum SavePhase { case idle, remembering, asking, developing, committing }
+private struct StripKey: Hashable { let filter: Int, grain: Int }
+private struct ProofKey: Hashable { let recipe: Recipe; let retry: Int }
+
+struct PrintRoom: View {
+    let negative: Negative
+    let close: (Negative) -> Void
+    let showNotice: (StudioNotice) -> Void
+    @State private var recipe: Recipe
+    @State private var kept: Negative
+    @State private var image: CGImage?
+    @State private var imaged: Recipe?
+    @State private var strip = [CGImage]()
+    @State private var stripKey: StripKey?
+    @State private var previewFailed = false
+    @State private var stripFailed = false
+    @State private var retryID = 0
+    @State private var savePhase = SavePhase.idle
+    @State private var saveTask: Task<Void,Never>?
+    @State private var rememberFailed = false
+    @State private var success: Recipe?
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(negative: Negative, close: @escaping (Negative) -> Void, showNotice: @escaping (StudioNotice) -> Void) {
+        self.negative = negative; self.close = close; self.showNotice = showNotice
+        _recipe = State(initialValue: negative.recipe); _kept = State(initialValue: negative)
+    }
+    private var key: StripKey { StripKey(filter: recipe.filter, grain: recipe.grain) }
+    private var locked: Bool { savePhase != .idle }
+    var body: some View {
+        GeometryReader { g in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 15) {
+                    HStack {
+                        Button(action: finish) { Label("收好，回印样", systemImage: "chevron.left").frame(minHeight: 44) }
+                            .disabled(locked)
+                        Spacer()
+                        Text("NO. \(negative.number)").font(.system(.caption2, design: .monospaced)).foregroundStyle(Ink.graphite)
+                    }.font(.subheadline.weight(.medium))
+                    Masthead(title: "冲印台", light: true)
+                    proof.frame(height: min(max(g.size.height * 0.39, 190), 520))
+                    HStack {
+                        Text("03 / DARKROOM").tracking(1)
+                        Spacer()
+                        Text("\(String(negative.sourceWidth)) × \(String(negative.sourceHeight))").monospacedDigit()
+                            .accessibilityLabel("原底片，\(negative.sourceWidth) 乘 \(negative.sourceHeight) 像素")
+                    }.font(.caption2).foregroundStyle(Ink.graphite)
+                    Rectangle().fill(Ink.graphite).frame(height: 1)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text("相纸试条").font(.headline); Spacer()
+                            Text("同一底片 · 四种纸调").font(.caption).foregroundStyle(Ink.graphite)
+                        }
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: typeSize.isAccessibilitySize ? 2 : 4), spacing: 9) {
+                            ForEach(Recipe.papers.indices, id: \.self) { paper in testChip(paper) }
+                        }
+                    }
+                    ChoiceRail(title: "滤镜", values: Recipe.filters, selection: recipe.filter, light: true) { recipe.filter = $0 }
+                        .disabled(locked)
+                    ChoiceRail(title: "颗粒", values: Recipe.grains, selection: recipe.grain, light: true) { recipe.grain = $0 }
+                        .disabled(locked)
+                    Text("滤镜改变景物之间的明暗；相纸决定灰阶。预览按屏幕缩小，放大印相可见完整颗粒。")
+                        .font(.caption).foregroundStyle(Ink.graphite)
+                    if rememberFailed {
+                        Button("不保存配方，返回印样") { close(kept) }.font(.subheadline).frame(minHeight: 44)
+                    }
+                    if savePhase == .idle {
+                        Button(action: export) { PaperAction(symbol: success == recipe ? "checkmark" : "square.and.arrow.down",
+                            text: success == recipe ? "已保存 · 再存一张" : "保存黑白印相到「照片」") }
+                            .buttonStyle(.plain).disabled(imaged != recipe || image == nil).opacity(imaged == recipe && image != nil ? 1 : 0.48)
+                    } else {
+                        VStack {
+                            HStack { ProgressView(); Text(stageDescription).font(.subheadline) }.frame(minHeight: 44)
+                            if savePhase == .asking || savePhase == .developing {
+                                Button("取消本次保存") { saveTask?.cancel() }.font(.subheadline).frame(minHeight: 44)
+                            }
+                        }.frame(maxWidth: .infinity)
+                    }
+                    Text("只添加这张印相，不写入位置。彩色底片不变。").font(.caption).foregroundStyle(Ink.graphite)
+                }.padding(.horizontal, 20).padding(.bottom, 26).frame(maxWidth: 870).frame(maxWidth: .infinity)
+            }
+        }
+        .foregroundStyle(Ink.black)
+        .task(id: ProofKey(recipe: recipe, retry: retryID)) {
+            let target = recipe
+            previewFailed = false
+            do {
+                // Coalesce a quick sweep across a strip. Cancellable row loop prevents stale work.
+                try await Task.sleep(nanoseconds: 45_000_000)
+                let result = try await NegativeArchive.shared.preview(negative.id, recipe: target)
+                try Task.checkCancellation(); guard target == recipe else { return }
+                image = result; imaged = target
+            } catch { if !Task.isCancelled && target == recipe { previewFailed = true; imaged = nil; image = nil } }
+        }
+        .task(id: "\(key.filter):\(key.grain):\(retryID)") {
+            let target = key
+            stripFailed = false
+            do {
+                let result = try await NegativeArchive.shared.testStrip(negative.id, filter: target.filter, grain: target.grain)
+                try Task.checkCancellation(); guard key == target else { return }
+                strip = result; stripKey = target
+            } catch { if !Task.isCancelled && key == target { stripFailed = true; stripKey = nil; strip = [] } }
+        }
+        .onChange(of: scene) { if $0 == .background && (savePhase == .asking || savePhase == .developing) { saveTask?.cancel() } }
+        .onDisappear { if savePhase != .committing { saveTask?.cancel() } }
+    }
+
+    private var proof: some View {
+        ZStack {
+            Rectangle().fill(Ink.panel)
+            if let image, imaged == recipe {
+                Image(decorative: image, scale: 1).resizable().scaledToFit().padding(6)
+                    .accessibilityElement(children: .ignore).accessibilityLabel("黑白印相预览，\(recipe.label)")
+            } else if previewFailed {
+                VStack(spacing: 8) {
+                    Text("这张底片暂时不能显影").font(.subheadline)
+                    Button("重试显影") { retryID += 1 }.frame(minHeight: 44)
+                }.foregroundStyle(Ink.paper)
+            } else { ProgressView("正在显影").tint(Ink.paper).foregroundStyle(Ink.paper) }
+        }
+    }
+    private func testChip(_ index: Int) -> some View {
+        let chosen = recipe.paper == index
+        return Button { recipe.paper = index } label: {
+            VStack(spacing: 4) {
+                ZStack {
+                    Rectangle().fill(Ink.panel)
+                    if stripKey == key && strip.indices.contains(index) {
+                        // Same centered cut of this real exposure in every tile; full frame above.
+                        GeometryReader { g in
+                            Image(decorative: strip[index], scale: 1).resizable().scaledToFill()
+                                .frame(width: g.size.width, height: g.size.height).clipped()
+                        }
+                    } else if stripFailed { Image(systemName: "photo").foregroundStyle(Ink.paper) }
+                    else { ProgressView().tint(Ink.paper) }
+                }.aspectRatio(1.32, contentMode: .fit)
+                HStack(spacing: 4) {
+                    if chosen { Image(systemName: "checkmark").font(.caption.weight(.bold)).foregroundStyle(Ink.darkRed) }
+                    Text(Recipe.papers[index]).font(.subheadline.weight(chosen ? .semibold : .regular))
+                }.frame(minHeight: 28)
+            }.padding(3).overlay(Rectangle().strokeBorder(chosen ? Ink.darkRed : Ink.rule, lineWidth: chosen ? 2 : 1)).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(locked)
+            .accessibilityLabel("相纸试条，\(Recipe.papers[index])").accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+    private var stageDescription: String {
+        switch savePhase {
+        case .remembering: return "正在收好配方"
+        case .asking: return "等待添加照片的许可"
+        case .developing: return "正在冲印完整尺寸"
+        case .committing: return "正在写入系统「照片」"
+        case .idle: return ""
+        }
+    }
+    private func finish() {
+        guard !locked else { return }
+        guard recipe != kept.recipe else { close(kept); return }
+        savePhase = .remembering
+        let selected = recipe
+        saveTask = Task { @MainActor in
+            defer { savePhase = .idle }
+            do {
+                let updated = try await NegativeArchive.shared.remember(negative.id, recipe: selected)
+                kept = updated; close(updated)
+            } catch {
+                if Task.isCancelled { return }
+                rememberFailed = true
+                showNotice(StudioNotice(title: "配方未收好", detail: "原底片与上次配方仍在。可重试，或不保存本次更改返回。"))
+            }
+        }
+    }
+    private func export() {
+        guard !locked, imaged == recipe, image != nil else { return }
+        let selected = recipe
+        savePhase = .asking
+        saveTask = Task { @MainActor in
+            defer { savePhase = .idle }
+            do {
+                try await PhotosWriter.authorize()
+                try Task.checkCancellation()
+                savePhase = .developing
+                kept = try await NegativeArchive.shared.remember(negative.id, recipe: selected)
+                try Task.checkCancellation()
+                let url = try await NegativeArchive.shared.makePrint(negative.id, recipe: selected)
+                defer { try? FileManager.default.removeItem(at: url) }
+                try Task.checkCancellation()
+                savePhase = .committing
+                try await PhotosWriter.commit(file: url, number: negative.number)
+                success = selected
+                showNotice(StudioNotice(title: "黑白印相已存入「照片」", detail: "已添加一张无定位信息的 PNG。纸阶里的彩色底片仍然保留。"))
+            } catch is CancellationError {
+                // Before PhotoKit submission only. No success notice and no orphaned print.
+            } catch {
+                let e = error as? StudioError
+                let permitsSettings: Bool
+                if case .photoDenied? = e { permitsSettings = true } else { permitsSettings = false }
+                showNotice(StudioNotice(title: "印相未保存", detail: e?.errorDescription ?? "系统未能完成写入。请检查权限和储存空间，再点击保存。", settings: permitsSettings))
+            }
+        }
+    }
+}

@@ -1,0 +1,108 @@
+package studio.papergrade.camera;
+
+import android.content.*;
+import android.database.Cursor;
+import android.graphics.*;
+import android.media.ExifInterface;
+import android.net.Uri;
+import android.provider.MediaStore;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import static org.junit.Assert.*;
+import java.io.*;
+import java.security.MessageDigest;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** Exercises the real Android codecs, platform EXIF reader and scoped MediaStore transaction.
+ * Creates only a synthetic private shot and, temporarily, its own generated media row. */
+@RunWith(AndroidJUnit4.class)
+public final class NativeDarkroomTest {
+    private Context isolated() {
+        Context target=InstrumentationRegistry.getInstrumentation().getTargetContext();
+        String key="papergrade-native-test-"+UUID.randomUUID();
+        File work=new File(target.getCacheDir(),key);
+        return new ContextWrapper(target) {
+            @Override public File getNoBackupFilesDir() {return work;}
+            @Override public SharedPreferences getSharedPreferences(String n,int mode){return super.getSharedPreferences(key+"-"+n,mode);}
+        };
+    }
+    private static void negative(File jpeg,int orientation) throws Exception {
+        int w=48,h=32;Bitmap original=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+        int[] colors={0xffee352b,0xff35bf52,0xff244cf5,0xff494949,0xfff7ce32,0xffdfdeee};
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++)original.setPixel(x,y,colors[(y/16)*3+x/16]);
+        try(FileOutputStream out=new FileOutputStream(jpeg)){assertTrue(original.compress(Bitmap.CompressFormat.JPEG,99,out));}
+        original.recycle();
+        ExifInterface exif=new ExifInterface(jpeg.getAbsolutePath());
+        exif.setAttribute(ExifInterface.TAG_ORIENTATION,Integer.toString(orientation));
+        exif.setLatLong(35.681,139.767);exif.saveAttributes();
+    }
+    private static byte[] digest(File f) throws Exception {
+        MessageDigest sha=MessageDigest.getInstance("SHA-256");
+        try(InputStream in=new FileInputStream(f)){
+            byte[] buf=new byte[4096];int n;while((n=in.read(buf))!=-1)sha.update(buf,0,n);
+        }return sha.digest();
+    }
+    @Test public void realDecodedJpegDrivesProofAndPngForAllExifOrientations() throws Exception {
+        Context c=isolated();File dir=c.getNoBackupFilesDir();assertTrue(dir.mkdirs());File jpg=new File(dir,"chart.jpg");
+        try{
+            for(int o=1;o<=8;o++){
+                negative(jpg,o);byte[] before=digest(jpg);
+                Recipe r=new Recipe(o%4,(o+1)%4,o%3,1984);
+                Darkroom.Source src=new Darkroom.Source(jpg);
+                ByteArrayOutputStream out=new ByteArrayOutputStream();
+                src.print(out,r,Darkroom.NEVER,p->{});
+                Bitmap pub=BitmapFactory.decodeByteArray(out.toByteArray(),0,out.size());
+                Bitmap raw=BitmapFactory.decodeFile(jpg.getAbsolutePath());
+                Bitmap proof=src.preview(80,r,Darkroom.NEVER);
+                try{
+                    assertEquals(o>=5?32:48,pub.getWidth());assertEquals(o>=5?48:32,pub.getHeight());
+                    assertEquals(pub.getWidth(),proof.getWidth());
+                    for(int y=0;y<pub.getHeight();y+=7)for(int x=0;x<pub.getWidth();x+=7){
+                        int input=raw.getPixel(src.layout.sx(x,y),src.layout.sy(x,y));
+                        int expected=r.film.gray(Color.red(input),Color.green(input),Color.blue(input),x,y);
+                        int v=pub.getPixel(x,y);
+                        assertEquals(Color.red(v),Color.green(v));assertEquals(Color.red(v),Color.blue(v));
+                        assertEquals(expected,Color.red(v),1);assertEquals(expected,Color.red(proof.getPixel(x,y)),1);
+                    }
+                }finally{pub.recycle();raw.recycle();proof.recycle();}
+                assertArrayEquals(before,digest(jpg));
+            }
+        }finally{ExposureStore.discard(dir);}
+    }
+    @Test public void cancelThenPublishThenRemovePrivateNegative() throws Exception {
+        Context c=isolated();ExposureStore s=new ExposureStore(c);PrintPublisher publisher=new PrintPublisher(c);Uri uri=null;
+        ContentResolver resolver=c.getContentResolver();Recipe original=new Recipe(0,0,0,452);
+        try {
+            ExposureStore.Shot staged=s.stage(original);negative(staged.negative(),6);
+            ExposureStore.Shot shot=s.commit(staged);assertFalse(staged.dir.exists());
+            assertEquals(shot.id,s.list().get(0).id);byte[] before=digest(shot.negative());
+            AtomicBoolean cancel=new AtomicBoolean();boolean aborted=false;
+            try {publisher.save(shot,original,cancel::get,p->cancel.set(true));}
+            catch(InterruptedIOException cancelled){aborted=true;} assertTrue(aborted);
+            Recipe variant=new Recipe(2,2,1,original.seed);s.remember(shot,variant);
+            ExposureStore reopened=new ExposureStore(c);assertEquals(2,reopened.printRecipe(reopened.read(shot.id)).filter);
+            uri=publisher.save(shot,variant,Darkroom.NEVER,p->{});
+            assertArrayEquals(before,digest(shot.negative()));
+            try(Cursor row=resolver.query(uri,new String[]{MediaStore.Images.Media.IS_PENDING,
+                    MediaStore.Images.Media.MIME_TYPE,MediaStore.Images.Media.RELATIVE_PATH},null,null,null)){
+                assertNotNull(row);assertTrue(row.moveToFirst());assertEquals(0,row.getInt(0));
+                assertEquals("image/png",row.getString(1));assertTrue(row.getString(2).startsWith("Pictures/Papergrade"));
+            }
+            try(InputStream ex=resolver.openInputStream(uri)){
+                assertNotNull(ex);ExifInterface metadata=new ExifInterface(ex);
+                assertNull(metadata.getAttribute(ExifInterface.TAG_GPS_LATITUDE));
+                assertNull(metadata.getAttribute(ExifInterface.TAG_GPS_LONGITUDE));
+            }
+            s.remove(shot);assertTrue(s.list().isEmpty());
+            try(InputStream in=resolver.openInputStream(uri)){
+                Bitmap b=BitmapFactory.decodeStream(in);assertNotNull(b);assertEquals(32,b.getWidth());assertEquals(48,b.getHeight());b.recycle();
+            }
+        } finally {
+            if(uri!=null) resolver.delete(uri,null,null);
+            ExposureStore.discard(c.getNoBackupFilesDir());
+        }
+    }
+}

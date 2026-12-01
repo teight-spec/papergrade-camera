@@ -1,0 +1,443 @@
+package studio.papergrade.camera;
+
+import android.Manifest;
+import android.app.AlertDialog;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Insets;
+import android.net.Uri;
+import android.os.*;
+import android.provider.Settings;
+import android.view.*;
+import android.widget.*;
+import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import static studio.papergrade.camera.StudioUi.*;
+
+public final class CameraActivity extends ComponentActivity implements CameraRig.Events {
+    private static final int CAMERA=0,SHEET=1,PRINT=2;
+    // The private-store queue must survive a configuration change while a JPEG callback is pending.
+    private static final ExecutorService DISK=Executors.newSingleThreadExecutor();
+    private static final ExecutorService PUBLISH=Executors.newSingleThreadExecutor();
+    private final ExecutorService proofs=Executors.newSingleThreadExecutor();
+    private final Random seeds=new Random();
+    private final Handler main=new Handler(Looper.getMainLooper());
+    private StudioUi ui;
+    private LinearLayout page;
+    private FrameLayout host,finderStage,overlay;
+    private FinderSurface finder;
+    private StudioUi.Shutter shutter;
+    private TextView cameraStatus;
+    private Button contactButton,settingsButton;
+    private final Button[] cameraPapers=new Button[4];
+    private ExposureStore store;private PrintPublisher publisher;private CameraRig rig;
+    private SharedPreferences prefs;private ActivityResultLauncher<String> permission;
+    private Recipe live,lab,proofed;
+    private ExposureStore.Shot shot;
+    private int screen=CAMERA,viewEpoch;
+    private boolean resumed,capturing,reflowAfterCapture,exporting,deleting,front;
+    private long stickyUntil;
+    private ContactAdapter adapter;
+    private Future<?> proofJob;
+    private volatile int proofEpoch;
+    private volatile String plateId;
+    private volatile Darkroom.Plate plate;
+    private ImageView image;
+    private final ImageView[] stripImages=new ImageView[4];
+    private final LinearLayout[] stripCells=new LinearLayout[4];
+    private final TextView[] stripTitles=new TextView[4];
+    private TextView printStatus,printMeta;
+    private Button publishButton,removeButton,filterButton,grainButton,viewPrint;
+    private Uri exported;
+    private AtomicBoolean cancelExport;
+    private CharSequence printMessage="";
+    private boolean readFailed;
+
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        ui=new StudioUi(this);store=new ExposureStore(this);publisher=new PrintPublisher(getApplicationContext());
+        rig=new CameraRig(this,store,DISK,this);prefs=getSharedPreferences("camera",MODE_PRIVATE);
+        live=new Recipe(prefs.getInt("paper",0),prefs.getInt("filter",0),prefs.getInt("grain",0),seeds.nextInt());
+        permission=registerForActivityResult(new ActivityResultContracts.RequestPermission(),yes->{
+            prefs.edit().putBoolean("blocked",!yes && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)).apply();
+            if(resumed && screen==CAMERA)startOrExplain();
+        });
+        host=new FrameLayout(this);host.setBackgroundColor(INK);setContentView(host);insets();
+        getOnBackPressedDispatcher().addCallback(this,new OnBackPressedCallback(true){
+            @Override public void handleOnBackPressed(){back();}
+        });
+        DISK.execute(()->{try {store.init();}catch(IOException ignored){/* Next real operation reports it. */}});
+        PUBLISH.execute(()->publisher.recover());
+        if(saved!=null && saved.getInt("screen",CAMERA)!=CAMERA) {
+            String id=saved.getString("shot");
+            sheet();
+            if(saved.getInt("screen")==PRINT && id!=null)openById(id);
+        }else camera();
+    }
+    private void insets() {
+        if(Build.VERSION.SDK_INT>=30)getWindow().setDecorFitsSystemWindows(false);
+        else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        host.setOnApplyWindowInsetsListener((v,i)->{
+            if(Build.VERSION.SDK_INT>=30) {
+                Insets bars=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+                v.setPadding(bars.left,bars.top,bars.right,bars.bottom);
+            }else {
+                int l=i.getSystemWindowInsetLeft(),t=i.getSystemWindowInsetTop(),r=i.getSystemWindowInsetRight(),b=i.getSystemWindowInsetBottom();
+                DisplayCutout cut=i.getDisplayCutout();
+                if(cut!=null){l=Math.max(l,cut.getSafeInsetLeft());t=Math.max(t,cut.getSafeInsetTop());r=Math.max(r,cut.getSafeInsetRight());b=Math.max(b,cut.getSafeInsetBottom());}
+                v.setPadding(l,t,r,b);
+            }
+            return i;
+        });host.requestApplyInsets();
+    }
+    @Override protected void onResume(){super.onResume();resumed=true;if(screen==CAMERA)startOrExplain();}
+    @Override protected void onPause(){resumed=false;rig.stop();super.onPause();}
+    @Override protected void onDestroy(){
+        if(cancelExport!=null)cancelExport.set(true);
+        if(adapter!=null)adapter.active=false;
+        cancelProof();plate=null;rig.close();proofs.shutdownNow();super.onDestroy();
+    }
+    @Override protected void onSaveInstanceState(Bundle out){
+        out.putInt("screen",screen);
+        if(shot!=null)out.putString("shot",shot.id);
+        super.onSaveInstanceState(out);
+    }
+    @Override public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);host.requestApplyInsets();
+        if(screen==CAMERA && capturing){reflowAfterCapture=true;return;}
+        if(screen==CAMERA)camera();else if(screen==SHEET)sheet();else if(shot!=null)print();
+    }
+    private boolean alive(){return !isFinishing() && !isDestroyed();}
+    private boolean on(int epoch,int which){return alive() && viewEpoch==epoch && screen==which;}
+    private boolean wide(){return getResources().getConfiguration().screenWidthDp>getResources().getConfiguration().screenHeightDp;}
+    private void startPage(int which,boolean light) {
+        viewEpoch++;if(adapter!=null){adapter.active=false;adapter=null;}
+        cancelProof();rig.stop();screen=which;host.removeAllViews();
+        if(which!=PRINT){shot=null;plate=null;plateId=null;proofed=null;exported=null;printMessage="";}
+        page=ui.col();page.setBackgroundColor(light?PAPER:INK);
+        host.addView(page,new FrameLayout.LayoutParams(MATCH,MATCH));
+    }
+    private void back() {
+        if(screen==PRINT && exporting) {
+            new AlertDialog.Builder(this).setTitle("取消这次保存？")
+                    .setMessage("不会删除底片。还没有发布的成片将被丢弃。")
+                    .setNegativeButton("继续保存",null).setPositiveButton("取消保存",(d,w)->{cancelExport.set(true);printMessage="正在取消…";refreshPrint();}).show();
+        }else if(deleting || capturing){toast(capturing?"正在收好底片，请稍候。":"正在移除底片。");}
+        else if(screen==PRINT)sheet();else if(screen==SHEET)camera();else finish();
+    }
+    private void camera() {
+        startPage(CAMERA,false);
+        ui.titleBar(page,"01 / 相机",null,null,false);
+        boolean horizontal=wide();
+        LinearLayout body=new LinearLayout(this);
+        body.setOrientation(horizontal?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+        page.addView(body,ui.weight(false));
+        finderStage=new FrameLayout(this);finderStage.setBackgroundColor(0xff10110f);
+        finder=new FinderSurface(this);finderStage.addView(finder,new FrameLayout.LayoutParams(MATCH,MATCH));
+        overlay=new FrameLayout(this);finderStage.addView(overlay,new FrameLayout.LayoutParams(MATCH,MATCH));
+        body.addView(finderStage,ui.weight(horizontal));
+        int max=horizontal?0:ui.dp(getResources().getConfiguration().screenHeightDp*.46f);
+        StudioUi.CappedScroll sc=new StudioUi.CappedScroll(this,max);sc.setBackgroundColor(INK);
+        body.addView(sc,horizontal?ui.p(Math.max(220,Math.min(315,getResources().getConfiguration().screenWidthDp*42/100)),MATCH):ui.p(MATCH,WRAP));
+        LinearLayout controls=ui.col();ui.pad(controls,12,5);sc.addView(controls);
+        cameraStatus=ui.mono("纸阶  /  黑白取景",12,SOFT);cameraStatus.setGravity(Gravity.CENTER);
+        cameraStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);controls.addView(cameraStatus);
+        HorizontalScrollView hs=new HorizontalScrollView(this);hs.setHorizontalScrollBarEnabled(false);hs.setFillViewport(true);
+        LinearLayout papers=ui.line();papers.setGravity(Gravity.CENTER);hs.addView(papers);controls.addView(hs);
+        for(int i=0;i<4;i++) {
+            final int n=i;Button b=ui.btn(Recipe.PAPERS[i],false,()->choose(0,n));cameraPapers[i]=b;
+            b.setPadding(ui.dp(12),ui.dp(4),ui.dp(12),ui.dp(4));papers.addView(b,ui.p(WRAP,WRAP));
+            if(i<3)papers.addView(ui.gap(0),ui.p(3,1));
+        }
+        LinearLayout bottom=ui.line();bottom.setGravity(Gravity.CENTER);
+        contactButton=ui.btn("底片",false,()->{if(!capturing)sheet();});
+        contactButton.setContentDescription("打开接触印样，查看本机底片");bottom.addView(contactButton,ui.flex());
+        shutter=new StudioUi.Shutter(this,this::take);bottom.addView(shutter,ui.p(86,84));
+        settingsButton=ui.btn("配方",false,this::cameraOptions);settingsButton.setContentDescription("调整镜头滤镜和颗粒");
+        bottom.addView(settingsButton,ui.flex());controls.addView(bottom);
+        updateCameraControls();
+        if(resumed) startOrExplain();
+    }
+    private void startOrExplain() {
+        if(!resumed || screen!=CAMERA)return;
+        rig.stop();updateCameraControls();
+        if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) {
+            boolean blocked=prefs.getBoolean("blocked",false) && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA);
+            overlay("打开取景器","只需相机权限。底片留在本机，成片由你决定是否保存到相册。",
+                    blocked?"前往设置":"允许使用相机",()->{
+                if(blocked) {
+                    try {startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));}
+                    catch(ActivityNotFoundException noSettings){toast("请到系统设置中允许纸阶使用相机。");}
+                }else {
+                    permission.launch(Manifest.permission.CAMERA);
+                }
+            });
+            return;
+        }
+        if(prefs.getBoolean("blocked",false))prefs.edit().putBoolean("blocked",false).apply();
+        overlay("正在打开镜头","等待第一帧黑白画面",null,null);
+        rig.start(finder,live);
+    }
+    private void overlay(String title,String reason,String action,Runnable tap) {
+        overlay.setVisibility(View.VISIBLE);overlay.removeAllViews();overlay.setBackgroundColor(0xff1b1c19);overlay.setClickable(true);
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
+        LinearLayout card=ui.col();ui.pad(card,18,5);card.setGravity(Gravity.CENTER);
+        TextView heading=ui.text(title,23,PAPER);heading.setGravity(Gravity.CENTER);card.addView(heading);
+        TextView detail=ui.text(reason,15,SOFT);detail.setGravity(Gravity.CENTER);ui.pad(detail,6,6);card.addView(detail);
+        if(action!=null){Button b=ui.btn(action,false,tap);ui.style(b,true,false);card.addView(b,ui.p(WRAP,WRAP));}
+        scroll.addView(card);overlay.addView(scroll,new FrameLayout.LayoutParams(MATCH,MATCH));
+    }
+    @Override public void trouble(String text) {
+        if(screen!=CAMERA || !alive() || !resumed)return;
+        overlay("取景器已暂停",text,"重新打开",this::startOrExplain);
+        updateCameraControls();
+    }
+    @Override public void applied(boolean front) {
+        if(screen!=CAMERA || !resumed || !alive())return;
+        this.front=front;overlay.setVisibility(View.GONE);
+        updateCameraControls();
+        if(!capturing && SystemClock.elapsedRealtime()>=stickyUntil)
+            cameraStatus.setText((front?"前置 · 非镜像":"黑白取景")+"   /   "+Recipe.FILTERS[live.filter]+" · "+Recipe.GRAINS[live.grain]);
+    }
+    private void updateCameraControls() {
+        if(shutter==null)return;
+        ui.enabled(shutter,rig.ready() && !capturing && resumed);ui.enabled(settingsButton,!capturing);ui.enabled(contactButton,!capturing);
+        for(int i=0;i<4;i++){
+            Button b=cameraPapers[i];ui.style(b,i==live.paper,false);ui.enabled(b,!capturing);
+            b.setContentDescription("相纸 "+Recipe.PAPERS[i]+(i==live.paper?"，已选":"")+"。"+Recipe.PAPER_NOTES[i]);
+        }
+    }
+    private void cameraOptions(){
+        if(capturing)return;
+        new AlertDialog.Builder(this).setTitle("拍摄配方").setItems(
+                new String[]{"镜头滤镜  /  "+Recipe.FILTERS[live.filter],"颗粒  /  "+Recipe.GRAINS[live.grain]},
+                (d,w)->pick(w+1)).setNegativeButton("关闭",null).show();
+    }
+    private void pick(int kind) {
+        if(exporting || deleting || capturing)return;
+        Recipe r=screen==PRINT?lab:live;
+        String[] names=kind==1?Recipe.FILTERS:Recipe.GRAINS;
+        new AlertDialog.Builder(this).setTitle(kind==1?"镜头滤镜 · 改变颜色的明暗":"颗粒 · 改变相纸的表面")
+                .setSingleChoiceItems(names,r.at(kind),(d,w)->{d.dismiss();choose(kind,w);})
+                .setNegativeButton("取消",null).show();
+    }
+    private void choose(int kind,int index) {
+        if(screen==CAMERA && !capturing && live.at(kind)!=index){
+            live=live.change(kind,index);
+            prefs.edit().putInt("paper",live.paper).putInt("filter",live.filter).putInt("grain",live.grain).apply();
+            rig.setRecipe(live);updateCameraControls();
+        } else if(screen==PRINT && !exporting && !deleting && lab.at(kind)!=index){
+            lab=lab.change(kind,index);exported=null;printMessage="";
+            final ExposureStore.Shot s=shot;final Recipe selection=lab;
+            DISK.execute(()->{try{store.remember(s,selection);}catch(IOException e){
+                main.post(()->{if(alive() && screen==PRINT && shot==s)toast("此配方未能记录，底片没有改变。");});
+            }});
+            renderProof();
+        }
+    }
+    private void take() {
+        if(capturing || screen!=CAMERA || !rig.ready())return;
+        capturing=true;shutter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        cameraStatus.setText("正在收好底片…");updateCameraControls();rig.take();
+    }
+    @Override public void shutterResult(ExposureStore.Shot completed,String error) {
+        capturing=false;
+        if(!alive() || screen!=CAMERA)return;
+        if(reflowAfterCapture){reflowAfterCapture=false;camera();}
+        if(error!=null){cameraStatus.setText(error);toast(error);updateCameraControls();return;}
+        stickyUntil=SystemClock.elapsedRealtime()+2600;
+        cameraStatus.setText("已收好一张底片  /  点「底片」印放");
+        live=live.reseed(seeds.nextInt());rig.setRecipe(live);updateCameraControls();
+        int token=viewEpoch;
+        main.postDelayed(()->{if(on(token,CAMERA) && resumed && !capturing && rig.ready())applied(front);},2700);
+    }
+    private void sheet() {
+        startPage(SHEET,true);
+        ui.titleBar(page,"02 / 印样","相机",this::back,true);
+        LinearLayout mast=ui.col();ui.pad(mast,17,9);
+        TextView title=ui.text("接触印样",29,INK);mast.addView(title);
+        TextView count=ui.mono("本机底片  /  正在读取",13,SUB);mast.addView(count);page.addView(mast);
+        FrameLayout area=new FrameLayout(this);page.addView(area,ui.weight(false));final int epoch=viewEpoch;
+        DISK.execute(()->{
+            try {
+                List<ExposureStore.Shot> list=store.list();
+                main.post(()->{
+                    if(!on(epoch,SHEET))return;
+                    count.setText("本机底片  /  "+list.size()+" 张");
+                    if(list.isEmpty()){
+                        sheetCard(area,"还没有底片","拍下一张，它就会出现在这里。原片只留在这台设备。","去拍摄",this::camera);
+                        return;
+                    }
+                    int width=getResources().getConfiguration().screenWidthDp;
+                    int columns=Math.max(1,Math.min(5,width/(getResources().getConfiguration().fontScale>1.4f?200:152)));
+                    int tile=Math.max(100,Math.min(220,(width-32-(columns-1)*9)/columns));
+                    GridView grid=new GridView(this);ui.pad(grid,12,5);grid.setNumColumns(columns);
+                    grid.setHorizontalSpacing(ui.dp(8));grid.setVerticalSpacing(ui.dp(10));grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+                    grid.setClipToPadding(false);grid.setVerticalScrollBarEnabled(true);
+                    adapter=new ContactAdapter(ui,store,DISK,list,tile);
+                    grid.setAdapter(adapter);grid.setOnItemClickListener((p,v,pos,id)->openById(list.get(pos).id));
+                    area.addView(grid,new FrameLayout.LayoutParams(MATCH,MATCH));
+                });
+            } catch(IOException error){main.post(()->{if(on(epoch,SHEET)){
+                count.setText("本机底片");sheetCard(area,"没有读到印样","未能打开本地底片夹。请确认设备有可用空间。","重新读取",this::sheet);
+            }});}
+        });
+    }
+    private void sheetCard(FrameLayout area,String title,String text,String action,Runnable tap){
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
+        LinearLayout card=ui.col();card.setGravity(Gravity.CENTER);ui.pad(card,24,10);
+        TextView t=ui.text(title,24,INK);t.setGravity(Gravity.CENTER);card.addView(t);
+        TextView desc=ui.text(text,16,SUB);desc.setGravity(Gravity.CENTER);ui.pad(desc,0,10);card.addView(desc);
+        Button act=ui.btn(action,true,tap);card.addView(act,ui.p(WRAP,WRAP));scroll.addView(card);
+        area.addView(scroll,new FrameLayout.LayoutParams(MATCH,MATCH));
+    }
+    private void openById(String id) {
+        final int epoch=viewEpoch;
+        DISK.execute(()->{try{
+            ExposureStore.Shot found=store.read(id);Recipe previous=store.printRecipe(found);
+            main.post(()->{if(on(epoch,SHEET)){
+                shot=found;lab=previous;exported=null;printMessage="";readFailed=false;print();
+            }});
+        }catch(IOException missing){main.post(()->{if(on(epoch,SHEET))toast("这张底片已不在本机。");});}});
+    }
+    private void print() {
+        startPage(PRINT,true);
+        ui.titleBar(page,"03 / 印放","印样",this::back,true);
+        boolean horizontal=wide();
+        LinearLayout body=new LinearLayout(this);body.setOrientation(horizontal?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+        page.addView(body,ui.weight(false));
+        FrameLayout mat=new FrameLayout(this);ui.pad(mat,12,9);mat.setBackgroundColor(0xffd7d5ca);
+        image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setContentDescription("这张底片的黑白印放预览");
+        mat.addView(image,new FrameLayout.LayoutParams(MATCH,MATCH));body.addView(mat,ui.weight(horizontal));
+        int limit=horizontal?0:ui.dp(getResources().getConfiguration().screenHeightDp*.50f);
+        StudioUi.CappedScroll scroll=new StudioUi.CappedScroll(this,limit);
+        body.addView(scroll,horizontal?ui.p(Math.max(255,Math.min(350,getResources().getConfiguration().screenWidthDp*44/100)),MATCH):ui.p(MATCH,WRAP));
+        LinearLayout tools=ui.col();ui.pad(tools,12,6);scroll.addView(tools);
+        printMeta=ui.mono(ui.date(shot.time),12,SUB);tools.addView(printMeta);
+        tools.addView(ui.label("相纸试条  /  同一底片，四种纸面",true));
+        HorizontalScrollView hs=new HorizontalScrollView(this);hs.setHorizontalScrollBarEnabled(false);hs.setFillViewport(true);
+        LinearLayout strips=ui.line();strips.setGravity(Gravity.CENTER);hs.addView(strips);tools.addView(hs);
+        float type=getResources().getConfiguration().fontScale;
+        int stripW=Math.max(69,Math.min(122,Math.round(69*Math.max(1,type))));
+        for(int i=0;i<4;i++) {
+            final int n=i;
+            LinearLayout cell=ui.col();ui.pad(cell,3,3);cell.setGravity(Gravity.CENTER);cell.setFocusable(true);
+            cell.setOnClickListener(v->choose(0,n));cell.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            ImageView small=new ImageView(this);small.setScaleType(ImageView.ScaleType.FIT_CENTER);small.setBackgroundColor(0xffc7c6ba);
+            small.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);cell.addView(small,ui.p(MATCH,48));
+            TextView name=ui.text(Recipe.PAPERS[n],14,INK);name.setGravity(Gravity.CENTER);name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);cell.addView(name);
+            strips.addView(cell,ui.p(stripW,WRAP));if(i<3)strips.addView(ui.gap(0),ui.p(4,1));
+            stripCells[i]=cell;stripImages[i]=small;stripTitles[i]=name;
+        }
+        LinearLayout settings=ui.line();filterButton=ui.btn("",true,()->pick(1));grainButton=ui.btn("",true,()->pick(2));
+        settings.addView(filterButton,ui.flex());settings.addView(ui.gap(0),ui.p(5,1));settings.addView(grainButton,ui.flex());tools.addView(settings);
+        printStatus=ui.text("",14,SUB);printStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);ui.pad(printStatus,2,4);tools.addView(printStatus);
+        LinearLayout act=ui.line();publishButton=ui.btn("保存成片",true,()->{if(readFailed)renderProof();else publish();});ui.style(publishButton,true,true);
+        removeButton=ui.btn("删除底片",true,this::confirmRemove);
+        act.addView(publishButton,ui.flex());act.addView(ui.gap(0),ui.p(5,1));act.addView(removeButton,ui.p(WRAP,WRAP));tools.addView(act);
+        viewPrint=ui.btn("查看已保存的成片",true,()->{
+            if(exported==null)return;
+            try {startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(exported,"image/png").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));}
+            catch(ActivityNotFoundException missing){toast("可在系统相册的 Papergrade 文件夹查看。");}
+        });tools.addView(viewPrint);
+        renderProof();
+    }
+    private void cancelProof() {
+        proofEpoch++;
+        if(proofJob!=null){proofJob.cancel(true);proofJob=null;}
+    }
+    private void renderProof() {
+        cancelProof();final int epoch=proofEpoch,view=viewEpoch;final ExposureStore.Shot s=shot;final Recipe r=lab;
+        proofed=null;readFailed=false;
+        // Do not show stale paper/filters over a new label. Never insert a color placeholder.
+        image.setImageDrawable(null);for(ImageView iv:stripImages)iv.setImageDrawable(null);
+        refreshPrint();
+        proofJob=proofs.submit(()->{
+            Darkroom.Cancel stop=()->proofEpoch!=epoch;
+            List<Bitmap> results=new ArrayList<>();
+            boolean posted=false;
+            try {
+                Darkroom.Plate p=plate;
+                if(p==null || !s.id.equals(plateId)){
+                    p=new Darkroom.Source(s.negative()).plate(1440,stop);Darkroom.check(stop);
+                    plate=p;plateId=s.id;
+                }
+                results.add(p.paint(1280,r,stop));
+                for(int n=0;n<4;n++)results.add(p.paint(170,r.change(0,n),stop));
+                Darkroom.check(stop);final Darkroom.Plate info=p;
+                main.post(()->{
+                    if(!on(view,PRINT) || proofEpoch!=epoch){for(Bitmap b:results)b.recycle();return;}
+                    image.setImageBitmap(results.get(0));
+                    for(int n=0;n<4;n++)stripImages[n].setImageBitmap(results.get(n+1));
+                    printMeta.setText(ui.date(s.time)+"   /   "+info.full.w+" × "+info.full.h);
+                    proofed=r;refreshPrint();
+                });posted=true;
+            }catch(InterruptedIOException cancelled){/* Stale render. */}
+            catch(Exception|OutOfMemoryError e){main.post(()->{if(on(view,PRINT) && proofEpoch==epoch){
+                readFailed=true;printMessage="未能读取底片，原文件没有改动。";refreshPrint();
+            }});}
+            finally {if(!posted)for(Bitmap b:results)b.recycle();}
+        });
+    }
+    private void refreshPrint(){
+        boolean busy=exporting || deleting;
+        for(int n=0;n<4;n++){
+            boolean choice=lab.paper==n;LinearLayout cell=stripCells[n];cell.setSelected(choice);ui.enabled(cell,!busy);
+            cell.setBackground(ui.shape(choice?INK:0xffdedcd1,choice?RED:0,4));
+            stripTitles[n].setText((choice?"✓ ":"")+Recipe.PAPERS[n]);stripTitles[n].setTextColor(choice?PAPER:INK);
+            cell.setContentDescription("试条 "+(n+1)+"，"+Recipe.PAPERS[n]+(choice?"，已选":"")+"。"+Recipe.PAPER_NOTES[n]);
+        }
+        filterButton.setText("滤镜 · "+Recipe.FILTERS[lab.filter]);grainButton.setText("颗粒 · "+Recipe.GRAINS[lab.grain]);
+        ui.enabled(filterButton,!busy);ui.enabled(grainButton,!busy);ui.enabled(removeButton,!busy);
+        publishButton.setText(readFailed?"重新读取":exporting?"正在保存…":"保存成片");
+        ui.enabled(publishButton,!busy && (readFailed || proofed==lab));
+        viewPrint.setVisibility(exported!=null?View.VISIBLE:View.GONE);
+        printStatus.setText(printMessage.length()>0?printMessage:proofed==null?"正在显影…":Recipe.PAPER_NOTES[lab.paper]+"。保存为原尺寸黑白 PNG。");
+    }
+    private void publish(){
+        if(exporting || deleting || shot==null || proofed!=lab)return;
+        exporting=true;final AtomicBoolean cancel=new AtomicBoolean();cancelExport=cancel;
+        final ExposureStore.Shot s=shot;final Recipe r=lab;
+        printMessage="正在印放原尺寸成片…";exported=null;refreshPrint();
+        PUBLISH.execute(()->{
+            Uri result=null;String note;
+            try {
+                result=publisher.save(s,r,cancel::get,percent->main.post(()->{
+                    if(alive() && screen==PRINT && exporting && cancelExport==cancel && !cancel.get()) {
+                        // The bar never calls the pixels written an exported result.
+                        printMessage=percent>=100?"正在等待相册确认…":"正在印放  "+percent+"%";refreshPrint();
+                    }
+                }));
+                note="已保存到「图片 / Papergrade」，底片没有改变。";
+            }catch(InterruptedIOException cancelled){note="已取消保存，底片没有改变。";}
+            catch(Exception|OutOfMemoryError failed){note="成片未保存。请检查可用空间及相册存储后，再点「保存成片」。";}
+            final Uri uri=result;final String text=note;
+            main.post(()->{if(alive() && screen==PRINT && cancelExport==cancel){
+                exporting=false;cancelExport=null;exported=uri;printMessage=text;refreshPrint();
+            }});
+        });
+    }
+    private void confirmRemove(){
+        if(exporting || deleting)return;
+        new AlertDialog.Builder(this).setTitle("删除这张本机底片？")
+                .setMessage("原片、印样和配方都会从纸阶移除，无法恢复。已经保存到系统相册的成片不受影响。")
+                .setNegativeButton("保留",null).setPositiveButton("删除底片",(d,w)->{
+                    deleting=true;cancelProof();refreshPrint();
+                    ExposureStore.Shot s=shot;
+                    DISK.execute(()->{
+                        try{store.remove(s);ContactAdapter.evict(s.id);main.post(()->{if(alive()){deleting=false;sheet();toast("已移除本机底片。");}});}
+                        catch(IOException failure){main.post(()->{if(alive()){deleting=false;printMessage="未能移除这张底片。";renderProof();}});}
+                    });
+                }).show();
+    }
+    private void toast(String text){Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
+}
