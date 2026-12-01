@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/papergrade-check.XXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT
-CACHE="${PAPERGRADE_MODULE_CACHE:-${TMPDIR:-/tmp}/papergrade-swift-module-cache}"
+CACHE="${PAPERGRADE_MODULE_CACHE:-$WORK/module-cache}"
 mkdir -p "$CACHE"
 python3 make_project.py --check
 plutil -lint Papergrade/Info.plist Papergrade/PrivacyInfo.xcprivacy Papergrade.xcodeproj/project.pbxproj

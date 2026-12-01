@@ -22,6 +22,8 @@ xcodebuild -project Papergrade.xcodeproj -scheme Papergrade -configuration Debug
   -destination 'platform=iOS Simulator,id=<SIMULATOR_UDID>' -parallel-testing-enabled NO test
 ```
 
+普通 XCTest 不写系统相册。只有 GitHub 托管 CI 新建一次性模拟器、显式传入与运行设备相同的 UUID，并以 `photos-add`（非整库读写）预授权后，`testCommitsOneGeneratedPrintWithAddOnlyPhotos` 才会实际提交一张自动生成的黑白 PNG。实机测试一律跳过这个写入。测试会确认宿主未获得读取权；PhotoKit 提交成功和独立回读分别记录。回读仅检查该一次性模拟器的 DCIM 中新增的 PNG 与测试写入的 SHA-256 是否一致；若系统版本未暴露这个文件，只记录 PhotoKit 确认，不改权限、不读取用户照片或系统照片库数据库。
+
 已提交 Xcode 工程和 scheme，不需安装生成器。添加/删除 Swift 文件后运行 `python3 make_project.py` 更新。成像表改自仓库根目录的 `shared/spec/film.json`，勿手改 `PapergradeFilm.swift`。
 
 ## 真实数据路径
@@ -36,7 +38,7 @@ xcodebuild -project Papergrade.xcodeproj -scheme Papergrade -configuration Debug
 
 ## 运行过的本地验收
 
-本机 macOS 26.2、Apple Swift 6.3.3、Command Line Tools，`./check.sh` 退出 0：
+本机 macOS 26.2、Apple Swift 6.3.3、Command Line Tools，`./check.sh` 退出 0（模块缓存默认随测试临时目录清理）：
 
 - 属性清单/隐私清单、工程、共享 scheme 与 app/test target、源和资源引用、图标文件均检查通过。
 - 用 Apple 原生 Image I/O 生成带真实 GPS 字典和私有 EXIF 注释的横向 JPEG，保存方向 6。实际归档、取图、冲印后验证四个不对称象限均正确旋转，印相 64×96、无原 GPS/EXIF 注释。

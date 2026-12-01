@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 28
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Require installed Java 17
@@ -79,12 +79,13 @@ jobs:
           if ! "$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | grep -q 1; then cat /tmp/papergrade-emulator.log | tail -60; exit 1; fi
           "$ANDROID_HOME/platform-tools/adb" shell input keyevent 82
           ./gradlew --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.papergradeVirtualCamera=true
+          python3 ../scripts/verify-instrumentation.py app/build/outputs/androidTest-results
   apple:
     if: github.event.repository.private == false
     runs-on: macos-26
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Require current submission-compatible Apple SDK on the standard public runner

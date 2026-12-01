@@ -5,6 +5,10 @@ import UniformTypeIdentifiers
 #if os(iOS)
 import XCTest
 @testable import Papergrade
+#if targetEnvironment(simulator)
+import CryptoKit
+import Photos
+#endif
 #endif
 
 private enum CheckError: Error, CustomStringConvertible { case fail(String); var description: String { switch self { case .fail(let s): return s } } }
@@ -193,6 +197,72 @@ private func runArchiveChecks() async throws {
 final class ArchiveIntegrationTests: XCTestCase {
     func testDurableNonDestructiveCameraPrintPipeline() async throws { try await runArchiveChecks() }
     func testFinderExpiresAndRecoversWithoutSessionInterruption() async throws { try await runFinderChecks() }
+
+    func testCommitsOneGeneratedPrintWithAddOnlyPhotos() async throws {
+        #if targetEnvironment(simulator)
+        let env = ProcessInfo.processInfo.environment
+        guard let optIn = env["PAPERGRADE_DISPOSABLE_CI_SIMULATOR"],
+              let deviceID = UUID(uuidString: optIn),
+              let actual = env["SIMULATOR_UDID"], UUID(uuidString: actual) == deviceID,
+              env["PAPERGRADE_UNIT_TEST_HOST"] == "1",
+              Bundle.main.bundleIdentifier == "studio.papergrade.camera" else {
+            throw XCTSkip("Requires the explicitly opted-in hosted CI test on its freshly created simulator UUID.")
+        }
+        // Fail closed rather than asking for permission if the runner provisioned the wrong service.
+        // The read/write query checks status only; it neither asks for access nor fetches an asset.
+        func hasReadPermission() -> Bool {
+            let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+            return status == .authorized || status == .limited
+        }
+        try expect(Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryUsageDescription") == nil,
+                   "the host declares whole-library permission")
+        try expect(!hasReadPermission(), "the disposable host was granted access to existing photos")
+        try expect(PHPhotoLibrary.authorizationStatus(for: .addOnly) == .authorized,
+                   "runner did not grant photos-add on the disposable test destination")
+
+        let fm = FileManager.default
+        let cache = try fm.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let receipt = cache.appendingPathComponent("Papergrade-CI-Photos-\(deviceID.uuidString).sha256")
+        try expect(!fm.fileExists(atPath: receipt.path), "this disposable simulator already ran the Photos test")
+        let base = fm.temporaryDirectory.appendingPathComponent("pg-photo-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: base) }
+        let archive = NegativeArchive(root: base)
+        let input = try sourceJPEG()
+        let negative = try await archive.expose(jpeg: input, recipe: Recipe(), seed: 0x5047_4349)
+        let original = base.appendingPathComponent(negative.id.uuidString).appendingPathComponent("negative.jpg")
+        let recipe = Recipe(paper: 2, filter: 1, grain: 1)
+        try await PhotosWriter.authorize()
+        _ = try await archive.remember(negative.id, recipe: recipe)
+        let printFile = try await archive.makePrint(negative.id, recipe: recipe)
+        let png = try Data(contentsOf: printFile)
+        try expect(png.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]), "the submitted file is not PNG")
+        let image = try Darkroom.decode(at: printFile, maximumSide: 1080)
+        try expect(image.width == 64 && image.height == 96, "Photos input lost the original frame geometry")
+        let props = try metadata(printFile)
+        let exif = props[kCGImagePropertyExifDictionary] as? [CFString:Any]
+        try expect(props[kCGImagePropertyGPSDictionary] == nil && exif?[kCGImagePropertyExifUserComment] == nil,
+                   "Photos input contained source metadata")
+        let pix = try rgbBytes(image)
+        for i in stride(from: 0, to: pix.count, by: 4) {
+            let r = pix[i], g = pix[i + 1], b = pix[i + 2]
+            try expect(r == g && g == b, "Photos input contains chroma")
+        }
+
+        try await PhotosWriter.commit(file: printFile, number: negative.number)
+        await archive.releasePrint(printFile)
+        try expect(!fm.fileExists(atPath: printFile.path), "archive did not release the temporary export")
+        try expect(try Data(contentsOf: original) == input, "the Photos write changed the local negative")
+        try expect(!hasReadPermission(), "writing promoted the app's Photos access")
+
+        // Only a fingerprint of generated dummy pixels leaves the test sandbox, as a host-readable
+        // receipt. The app never reads a Photos asset, and normal/unit/device runs never get here.
+        let sha = SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()
+        try Data((sha + "\n").utf8).write(to: receipt, options: .atomic)
+        print("PASS  PhotoKit acknowledged one add-only PNG write on the disposable simulator; read-back is a separate host check")
+        #else
+        throw XCTSkip("Never writes to Photos on physical devices.")
+        #endif
+    }
 }
 #else
 @main private struct Runner {
