@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: native-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: native-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 jobs:
   android:
@@ -43,16 +43,24 @@ jobs:
           test -n "$apk"
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
           python3 scripts/audit-apk.py "$apk"
+      - name: Stage unsigned Android App Bundle without distribution
+        run: scripts/stage-android.sh
       - name: Run camera-to-print acceptance on disposable virtual hardware
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.android_instrument)
         shell: bash
         working-directory: android
         run: |
           set -euo pipefail
+          export ANDROID_USER_HOME="$RUNNER_TEMP/papergrade-android-home"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           image='system-images;android-36;google_apis;x86_64'
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "$image" >/dev/null
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n papergrade -k "$image" -d pixel_6
-          avd="$HOME/.android/avd/papergrade.avd/config.ini"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n papergrade -k "$image" -d pixel_6 -p "$ANDROID_AVD_HOME/papergrade.avd"
+          avd="$ANDROID_AVD_HOME/papergrade.avd/config.ini"
+          test -f "$avd"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx papergrade
           sed -i -e '/^disk.dataPartition.size=/d' -e '/^hw.ramSize=/d' "$avd"
           printf 'disk.dataPartition.size=1536M\nhw.ramSize=2048\n' >> "$avd"
           df -h "$HOME"
@@ -103,5 +111,7 @@ jobs:
       - name: Verify bundled iPhone and simulator privacy declarations
         run: |
           for sdk in iphonesimulator iphoneos; do python3 scripts/audit-package.py apple "$RUNNER_TEMP/PG-$sdk/Build/Products/Release-$sdk/Papergrade.app"; done
+      - name: Stage unsigned iPhone archive without distribution
+        run: scripts/stage-ios.sh "$RUNNER_TEMP/Papergrade.xcarchive"
       - name: Launch the genuine app on an ephemeral iPhone simulator
         run: scripts/ios-simulator-smoke.sh "$RUNNER_TEMP/PG-iphonesimulator/Build/Products/Release-iphonesimulator/Papergrade.app"

@@ -21,3 +21,5 @@
 2026-12-01 核对：[Google Play 新应用 target API](https://support.google.com/googleplay/android-developer/answer/11926878) 目前要求手机应用面向 API 36 或以上；[Apple 上传 SDK 要求](https://developer.apple.com/support/upcoming-requirements/requirement-20260428a) 要求 Xcode 26+ 及 iOS 26+ SDK。**编译环境与最低支持系统不是一回事**：本项目仍支持 Android 10+ 与 iOS 16+。CI 使用标准公开 runner 测试现代 SDK；无证书、不上传商店，也未完成应用审查。正式上传当日需要重新核对政策和数据声明。
 
 Android CI 还按[官方 16 KB 页规范](https://developer.android.com/guide/practices/page-sizes)检查 release APK 的 zip 边界和包内 64 位共享库的 PT_LOAD 对齐值；这是包结构检查，不可代替实际 16 KB 页设备试机。
+
+为避免“能构建”却不能归档，`scripts/stage-android.sh` 生成并检查未签名 [Android App Bundle](https://developer.android.com/guide/app-bundle)；`scripts/stage-ios.sh /absolute/new/Papergrade.xcarchive` 归档未签名 iPhone 应用。标准 CI 只验证这些结构、不会上传商店、不会提供误导性的“安装包”。实际交付签名需独立审批。
