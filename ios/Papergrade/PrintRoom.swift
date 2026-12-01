@@ -14,6 +14,7 @@ struct PrintRoom: View {
     @State private var savePhase = SavePhase.idle
     @State private var saveTask: Task<Void,Never>?
     @State private var rememberFailed = false
+    @State private var recall = ShutterRecall()
     @State private var success: Recipe?
     @Environment(\.scenePhase) private var scene
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -74,6 +75,16 @@ struct PrintRoom: View {
                         .disabled(locked)
                     ChoiceRail(title: "颗粒", values: Recipe.grains, selection: recipe.grain, light: true) { choose(\.grain, $0) }
                         .disabled(locked)
+                    if !review.usingReference, let choice = recall.action(for: recipe) {
+                        Button {
+                            guard !locked, let next = recall.take(for: recipe) else { return }
+                            review.choose(next); strips.configure(next)
+                        } label: {
+                            Label(choice.title, systemImage: choice.undo ? "arrow.uturn.backward" : "camera")
+                                .frame(minHeight: 44)
+                        }.font(.subheadline).disabled(locked)
+                            .accessibilityValue(choice.target.label)
+                    }
                     Text("预览按屏幕缩小；完整颗粒以保存的印相为准。")
                         .font(.caption).foregroundStyle(Ink.graphite)
                     if rememberFailed {
@@ -99,6 +110,10 @@ struct PrintRoom: View {
             }
         }
         .foregroundStyle(Ink.black)
+        .task(id: negative.id) {
+            let original = await NegativeArchive.shared.shutterRecipe(for: negative)
+            if !Task.isCancelled { recall = ShutterRecall(original: original) }
+        }
         .task(id: review.request) {
             let target = review.request
             guard review.waiting else { return }
@@ -178,6 +193,8 @@ struct PrintRoom: View {
     private func choose(_ field: WritableKeyPath<Recipe, Int>, _ index: Int) {
         guard !locked else { return }
         var next = recipe; next[keyPath: field] = index
+        guard next != recipe else { return }
+        recall.edited()
         review.choose(next); strips.configure(next)
     }
     private var stageDescription: String {

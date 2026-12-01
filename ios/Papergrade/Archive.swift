@@ -13,6 +13,38 @@ struct Recipe: Codable, Equatable, Hashable {
     var label: String { valid ? [Self.papers[paper], Self.filters[filter], Self.grains[grain]].joined(separator: " · ") : "无法读取配方" }
 }
 
+// A single optional route back to the photographed look. Never a reset to defaults.
+struct ShutterRecall {
+    struct Action {
+        let target: Recipe
+        let undo: Bool
+        var title: String { undo ? "撤销还原" : "还原拍摄配方" }
+    }
+    private let original: Recipe?
+    private var before: Recipe?
+    init(original: Recipe? = nil) { self.original = original?.valid == true ? original : nil }
+    func action(for current: Recipe) -> Action? {
+        guard let original else { return nil }
+        if current != original { return Action(target: original, undo: false) }
+        return before.map { Action(target: $0, undo: true) }
+    }
+    mutating func take(for current: Recipe) -> Recipe? {
+        guard let step = action(for: current) else { return nil }
+        before = step.undo ? nil : current
+        return step.target
+    }
+    mutating func edited() { before = nil }
+}
+
+// The original look belongs to the exposure, not to mutable print or finder preferences.
+// A separate tiny record survives old versions rewriting card.json. No old records are guessed.
+private struct ShutterRecord: Codable {
+    let version: Int
+    let id: UUID
+    let seed: UInt32
+    let recipe: Recipe
+}
+
 struct Negative: Identifiable, Codable, Hashable {
     let version: Int
     let id: UUID
@@ -109,6 +141,7 @@ actor NegativeArchive {
         try root().appendingPathComponent(id.uuidString, isDirectory: true)
     }
     private func negativeURL(_ directory: URL) -> URL { directory.appendingPathComponent("negative.jpg") }
+    private func shutterURL(_ directory: URL) -> URL { directory.appendingPathComponent("shutter-recipe.json") }
     private func cardURL(_ directory: URL) -> URL { directory.appendingPathComponent("card.json") }
     private func thumbURL(_ directory: URL, _ id: UUID) -> URL { directory.appendingPathComponent("proof-\(id.uuidString).jpg") }
 
@@ -188,10 +221,23 @@ actor NegativeArchive {
         try jpeg.write(to: src, options: .atomic)
         let card = Negative(version: 1, id: id, date: Date(), seed: seed, sourceWidth: dimensions.0,
                             sourceHeight: dimensions.1, recipe: recipe, thumbnail: thumbnail)
+        // Publish with the original JPEG and seed in the same staged-directory commit.
+        try JSONEncoder().encode(ShutterRecord(version: 1, id: id, seed: seed, recipe: recipe))
+            .write(to: shutterURL(stage), options: .atomic)
         try makeProof(card, directory: stage)
         try JSONEncoder().encode(card).write(to: cardURL(stage), options: .atomic)
         try fm.moveItem(at: stage, to: directory.appendingPathComponent(id.uuidString, isDirectory: true))
         return card
+    }
+
+    // Read only on opening a print room, never during inventory or the camera render loop.
+    func shutterRecipe(for n: Negative) -> Recipe? {
+        guard let dir = try? folder(n.id) else { return nil }
+        let url = shutterURL(dir)
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, (1...4096).contains(size),
+              let data = try? Data(contentsOf: url), let r = try? JSONDecoder().decode(ShutterRecord.self, from: data),
+              r.version == 1, r.id == n.id, r.seed == n.seed, r.recipe.valid else { return nil }
+        return r.recipe
     }
 
     private func makeProof(_ n: Negative, directory: URL) throws {

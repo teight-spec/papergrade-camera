@@ -382,6 +382,8 @@ public final class VirtualCameraFlowTest {
                     return legend(root,"当前印相")==null?null:reading(root,REFERENCE);
                 }));
         assertTrue("Changing paper cannot change the neutral JPEG view",original.bitmap.sameAs(forNewPaper.bitmap));
+        assertTrue("do not offer a shutter reset while showing a neutral reference",
+                read(gallery,root->{View button=find(root,text("还原拍摄配方"));return button==null || !button.isShown();}));
         assertTraceText(read(gallery,root->legend(root,"底片灰阶")),base);
         tap(inst,await("deliberate return to the newly selected print",8000,
                 ()->read(gallery,root->point(root,text("回当前印相"),true))));
@@ -391,6 +393,16 @@ public final class VirtualCameraFlowTest {
         }));
         assertFalse("Actual selected paper changes developed pixels",paper.bitmap.sameAs(changed.bitmap));
         assertTraceText(read(gallery,root->legend(root,"当前印相")),ProofPixels.distribution(changed.bitmap));
+        tap(inst,await("restore original shutter look",8000,()->read(gallery,root->point(root,text("还原拍摄配方"),true))));
+        await("original image again under the matching undo label",12_000,()->read(gallery,root->{
+            ImageReading r=reading(root,PROOF);View undo=find(root,text("撤销还原"));
+            return r!=null && proofsReady(root) && undo!=null && undo.isShown() && paper.bitmap.sameAs(r.bitmap)?Boolean.TRUE:null;
+        }));
+        tap(inst,await("undo only this restore",8000,()->read(gallery,root->point(root,text("撤销还原"),true))));
+        await("prior working pixels are back before explicit publication",12_000,()->read(gallery,root->{
+            ImageReading r=reading(root,PROOF);View grade=find(root,v->description(v).startsWith(alternateStrip) && v.isSelected());
+            return grade!=null && r!=null && proofsReady(root) && changed.bitmap.sameAs(r.bitmap)?Boolean.TRUE:null;
+        }));
         tap(inst,await("collapse tonal proof",8000,()->read(gallery,root->point(root,text("收起阶调"),true))));
         await("folded print has no reference/trace controls",8_000,()->read(gallery,root->
                 legend(root,"底片灰阶")==null && find(root,text("看底片参考"))==null && proofsReady(root)?Boolean.TRUE:null));

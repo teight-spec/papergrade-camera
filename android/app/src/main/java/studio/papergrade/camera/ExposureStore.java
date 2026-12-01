@@ -25,8 +25,11 @@ final class ExposureStore {
     private static final AtomicBoolean SWEPT = new AtomicBoolean();
     ExposureStore(Context c) {root=new File(c.getNoBackupFilesDir(),"exposures-v1");}
     static final class Shot {
-        final String id; final File dir; final long time; final Recipe recipe;
-        Shot(String id,File dir,long time,Recipe recipe) {this.id=id;this.dir=dir;this.time=time;this.recipe=recipe;}
+        final String id; final File dir; final long time; final Recipe recipe; final boolean captureKnown;
+        Shot(String id,File dir,long time,Recipe recipe) {this(id,dir,time,recipe,true);}
+        private Shot(String id,File dir,long time,Recipe recipe,boolean captureKnown) {
+            this.id=id;this.dir=dir;this.time=time;this.recipe=recipe;this.captureKnown=captureKnown;
+        }
         String shortId(){return id.substring(0,6).toUpperCase(Locale.ROOT);}
         File negative(){return new File(dir,"negative.jpg");}
         File thumb(){return new File(dir,"contact.jpg");}
@@ -119,10 +122,16 @@ final class ExposureStore {
         try {
             File meta=new File(dir,"capture.json");
             JSONObject j=strictlyReadOnly?readOnlyJson(meta):json(meta);
-            return new Shot(id,dir,j.getLong("time"),recipe(j));
+            Recipe r=recipe(j);
+            // The forgiving recovery look is useful for damaged captures, but never present
+            // a clamped/fabricated value as a known shutter setting. Old valid v1s still work.
+            boolean recorded=Integer.valueOf(1).equals(j.opt("v")) && Integer.valueOf(r.paper).equals(j.opt("paper"))
+                && Integer.valueOf(r.filter).equals(j.opt("filter")) && Integer.valueOf(r.grain).equals(j.opt("grain"))
+                && Integer.valueOf(r.seed).equals(j.opt("seed"));
+            return new Shot(id,dir,j.getLong("time"),r,recorded);
         } catch(IOException|JSONException corrupt) {
             // Keep a damaged entry accessible and deletable; never delete a user's negative on read.
-            return new Shot(id,dir,dir.lastModified(),new Recipe(0,0,0,id.hashCode()));
+            return new Shot(id,dir,dir.lastModified(),new Recipe(0,0,0,id.hashCode()),false);
         }
     }
     Recipe printRecipe(Shot shot) {

@@ -278,6 +278,57 @@ public final class NativeDarkroomTest {
             ExposureStore.discard(c.getNoBackupFilesDir());
         }
     }
+    private static Bitmap printPixels(Darkroom.Source src,Recipe r) throws IOException {
+        ByteArrayOutputStream out=new ByteArrayOutputStream();
+        src.print(out,r,Darkroom.NEVER,p->{});
+        return BitmapFactory.decodeByteArray(out.toByteArray(),0,out.size());
+    }
+    @Test public void restoreAsShotReprintsOriginalPixelsWithoutInventingMissingCaptureSettings() throws Exception {
+        Context c=isolated();ExposureStore disk=new ExposureStore(c);
+        java.util.List<Bitmap> images=new java.util.ArrayList<>();
+        try {
+            Recipe original=new Recipe(3,1,2,-42),variant=new Recipe(2,3,1,-42);
+            ExposureStore.Shot temp=disk.stage(original,1000);negative(temp.negative(),6);
+            ExposureStore.Shot shot=disk.commit(temp);byte[] source=digest(shot.negative());
+            File capture=new File(shot.dir,"capture.json");
+            byte[] pristine=digest(capture);
+            Darkroom.Source decoder=new Darkroom.Source(shot.negative());
+            Bitmap before=printPixels(decoder,original);images.add(before);
+            disk.remember(shot,variant);
+            ExposureStore reopened=new ExposureStore(c);ExposureStore.Shot found=reopened.read(shot.id);
+            assertTrue(found.captureKnown);
+            Recipe current=reopened.printRecipe(found);assertTrue(current.sameLook(variant));
+            Recipe.ShutterRecall recall=new Recipe.ShutterRecall(found.recipe);
+            assertNull(recall.target(original));
+            assertNull(recall.target(current.reseed(818)));
+            Recipe restored=recall.take(current);
+            assertTrue(restored.sameLook(original));assertTrue(recall.undoing(restored));
+            Bitmap changed=printPixels(decoder,current),after=printPixels(decoder,restored);
+            images.add(changed);images.add(after);
+            assertFalse("the fixture distinguishes actual developed pixels",before.sameAs(changed));
+            assertTrue("the reprint is pixel-identical, including grain",before.sameAs(after));
+            reopened.remember(found,restored);
+            assertTrue(reopened.printRecipe(found).sameLook(original));
+            assertTrue("undo recovers all three working settings and seed",recall.take(restored).sameLook(variant));
+            recall.take(current);recall.edited();assertNull(recall.target(original));
+            assertArrayEquals(pristine,digest(capture));assertArrayEquals(source,digest(shot.negative()));
+            String valid=new String(java.nio.file.Files.readAllBytes(capture.toPath()),java.nio.charset.StandardCharsets.UTF_8);
+            for(String key:new String[]{"paper","filter","grain","seed","v"}){
+                org.json.JSONObject j=new org.json.JSONObject(valid);
+                if(key.equals("seed"))j.put(key,1.1);else j.put(key,99);
+                java.nio.file.Files.write(capture.toPath(),j.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                assertFalse("clamped or unsupported metadata not a shutter record: "+key,reopened.read(shot.id).captureKnown);
+            }
+            assertTrue(capture.delete());
+            ExposureStore.Shot legacy=reopened.read(shot.id);
+            assertFalse(legacy.captureKnown);assertTrue("damaged capture card still editable",legacy.negative().isFile());
+            assertNull(new Recipe.ShutterRecall(null).target(current));assertFalse(capture.exists());
+        }finally{
+            for(Bitmap b:images)if(b!=null)b.recycle();
+            ExposureStore.discard(c.getNoBackupFilesDir());
+        }
+    }
+
     @Test public void cancelThenPublishThenRemovePrivateNegative() throws Exception {
         Context c=isolated();ExposureStore s=new ExposureStore(c);PrintPublisher publisher=new PrintPublisher(c);Uri uri=null;
         ContentResolver resolver=c.getContentResolver();Recipe original=new Recipe(0,0,0,452);

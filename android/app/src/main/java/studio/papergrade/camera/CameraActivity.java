@@ -81,7 +81,8 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     private final LinearLayout[] stripCells=new LinearLayout[4];
     private final TextView[] stripTitles=new TextView[4];
     private TextView printStatus,printMeta;
-    private Button publishButton,removeButton,filterButton,grainButton,viewPrint;
+    private Button publishButton,removeButton,filterButton,grainButton,viewPrint,recallButton;
+    private Recipe.ShutterRecall recall;
     private Uri exported;
     private AtomicBoolean cancelExport;
     private CharSequence printMessage="";
@@ -195,7 +196,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         developed=null;proofPlate=null;tonePanel=null;referenceBadge=null;regionButton=null;stripNotice=null;
         host.removeAllViews();
         if(which!=PRINT){
-            tonesOpen=false;stripRegion=0;shot=null;plate=null;plateId=null;proofed=null;exported=null;printMessage="";
+            tonesOpen=false;stripRegion=0;shot=null;recall=null;plate=null;plateId=null;proofed=null;exported=null;printMessage="";
         }
         page=ui.col();page.setBackgroundColor(light?PAPER:INK);
         host.addView(page,new FrameLayout.LayoutParams(MATCH,MATCH));
@@ -360,13 +361,21 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
             prefs.edit().putInt("paper",live.paper).putInt("filter",live.filter).putInt("grain",live.grain).apply();
             rig.setRecipe(live);updateCameraControls();
         } else if(screen==PRINT && !exporting && !deleting && lab.at(kind)!=index){
-            lab=lab.change(kind,index);exported=null;printMessage="";
-            final ExposureStore.Shot s=shot;final Recipe selection=lab;
-            DISK.execute(()->{try{store.remember(s,selection);}catch(IOException e){
-                main.post(()->{if(alive() && screen==PRINT && shot==s)toast("此配方未能记录，底片没有改变。");});
-            }});
-            renderProof();
+            recall.edited();applyPrintRecipe(lab.change(kind,index));
         }
+    }
+    private void applyPrintRecipe(Recipe selection) {
+        lab=selection;exported=null;printMessage="";
+        final ExposureStore.Shot s=shot;
+        DISK.execute(()->{try{store.remember(s,selection);}catch(IOException e){
+            main.post(()->{if(alive() && screen==PRINT && shot==s && lab==selection)toast("此配方未能记录，底片没有改变。");});
+        }});
+        renderProof();
+    }
+    private void recallShutter(){
+        if(screen!=PRINT || recall==null || deleting || exporting || referenceShown)return;
+        Recipe next=recall.take(lab);
+        if(next!=null)applyPrintRecipe(next);
     }
     private void take() {
         if(capturing || screen!=CAMERA || !resumed)return;
@@ -506,7 +515,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
             main.post(()->{
                 if(!on(epoch,scope) || request!=openGeneration || capturing
                         || (onlyRecent && !recent.matches(revision,id)))return;
-                shot=found;lab=previous;printOrigin=origin;exported=null;printMessage="";readFailed=false;print();
+                shot=found;lab=previous;recall=new Recipe.ShutterRecall(found.captureKnown?found.recipe:null);printOrigin=origin;exported=null;printMessage="";readFailed=false;print();
             });
         }catch(IOException missing){main.post(()->{
             if(!on(epoch,scope) || request!=openGeneration || (onlyRecent && !recent.matches(revision,id)))return;
@@ -562,6 +571,8 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         stripNotice.setVisibility(View.GONE);tools.addView(stripNotice,ui.p(MATCH,WRAP));
         LinearLayout settings=ui.line();filterButton=ui.btn("",true,()->pick(1));grainButton=ui.btn("",true,()->pick(2));
         settings.addView(filterButton,ui.flex());settings.addView(ui.gap(0),ui.p(5,1));settings.addView(grainButton,ui.flex());tools.addView(settings);
+        recallButton=ui.btn("还原拍摄配方",true,this::recallShutter);
+        tools.addView(recallButton,ui.p(WRAP,WRAP));
         printStatus=ui.text("",14,SUB);printStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);ui.pad(printStatus,2,4);tools.addView(printStatus);
         LinearLayout act=ui.line();publishButton=ui.btn("保存成片",true,()->{if(readFailed)renderProof();else publish();});ui.style(publishButton,true,true);
         removeButton=ui.btn("删除底片",true,this::confirmRemove);
@@ -782,6 +793,13 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         }
         updateStripControls();
         filterButton.setText("滤镜 · "+Recipe.FILTERS[lab.filter]);grainButton.setText("颗粒 · "+Recipe.GRAINS[lab.grain]);
+        Recipe target=recall.target(lab);
+        recallButton.setVisibility(target!=null && !referenceShown?View.VISIBLE:View.GONE);
+        if(target!=null) {
+            String action=recall.undoing(lab)?"撤销还原":"还原拍摄配方";
+            recallButton.setText(action);recallButton.setContentDescription(action+"，"+target.summary());
+        }
+        ui.enabled(recallButton,!busy);
         ui.enabled(filterButton,!busy);ui.enabled(grainButton,!busy);ui.enabled(removeButton,!busy);
         publishButton.setText(readFailed?"重新读取":exporting?"正在保存…":"保存成片");
         ui.enabled(publishButton,!busy && !referenceShown && (readFailed || proofed==lab));

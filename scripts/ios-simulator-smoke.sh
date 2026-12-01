@@ -64,6 +64,7 @@ python3 ios/Tests/simulator_photo_readback.py snapshot "$id" > "$tmp/photos-befo
 xcodebuild "${args[@]}" -resultBundlePath "$tmp/Native.xcresult" test-without-building
 xcrun xcresulttool get test-results tests --path "$tmp/Native.xcresult" > "$tmp/tests.json"
 python3 scripts/verify-apple-tests.py "$tmp/tests.json" \
+  testRestoreAsShotAfterReopenReprintsOriginalPixelsWithoutChangingFinder \
   testCommitsOneGeneratedPrintWithAddOnlyPhotos \
   testPortraitShutterStaysPinnedAndUnclipped \
   testCameraStaysReadyAcrossDurableCapturesAndReturnsByOrigin \

@@ -20,6 +20,25 @@ final class Recipe {
         return new Recipe(kind==0?choice:paper, kind==1?choice:filter, kind==2?choice:grain, seed);
     }
     Recipe reseed(int nextSeed) { return new Recipe(paper, filter, grain, nextSeed); }
+    boolean sameLook(Recipe other) {
+        return other!=null && paper==other.paper && filter==other.filter && grain==other.grain && seed==other.seed;
+    }
+    static final class ShutterRecall {
+        final Recipe original;
+        private Recipe before;
+        ShutterRecall(Recipe original){this.original=original;}
+        Recipe target(Recipe current){
+            if(original==null || current==null || current.seed!=original.seed)return null;
+            return original.sameLook(current)?before:original;
+        }
+        boolean undoing(Recipe current){return original!=null && original.sameLook(current) && before!=null;}
+        Recipe take(Recipe current){
+            Recipe next=target(current);
+            if(next!=null)before=undoing(current)?null:current;
+            return next;
+        }
+        void edited(){before=null;}
+    }
     int at(int kind) { return kind==0?paper:kind==1?filter:grain; }
     String summary() { return PAPERS[paper]+"  ·  "+FILTERS[filter]+"  ·  "+GRAINS[grain]; }
 }

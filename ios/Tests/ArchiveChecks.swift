@@ -58,6 +58,64 @@ private func metadata(_ url: URL) throws -> [CFString:Any] {
     guard let src = CGImageSourceCreateWithURL(url as CFURL, nil), let meta = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString:Any] else { throw StudioError.metadata }
     return meta
 }
+private func runShutterRecipeChecks() async throws {
+    let fm = FileManager.default, base = fm.temporaryDirectory.appendingPathComponent("pg-recall-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: base) }
+    let archive = NegativeArchive(root: base), raw = try sourceJPEG(orientation: 6)
+    let finder = Recipe(paper: 1, filter: 2, grain: 0)
+    let shot = Recipe(paper: 3, filter: 1, grain: 2), edited = Recipe(paper: 2, filter: 3, grain: 1)
+    let card = try await archive.expose(jpeg: raw, recipe: shot, seed: 0xCAFEBABE)
+    let originalPrint = try await archive.makePrint(card.id, recipe: shot)
+    let originalRaster = try rgbBytes(Darkroom.decode(at: originalPrint, maximumSide: Darkroom.maxSide))
+    await archive.releasePrint(originalPrint)
+    let dir = base.appendingPathComponent(card.id.uuidString), record = dir.appendingPathComponent("shutter-recipe.json")
+    let pristine = try Data(contentsOf: record)
+    _ = try await archive.remember(card.id, recipe: edited)
+    try await archive.rememberFinder(finder)
+    let reopened = NegativeArchive(root: base)
+    guard let persisted = try await reopened.inventory().negatives.first else { throw StudioError.missing }
+    try expect(persisted.recipe == edited && persisted.seed == card.seed, "reopening changed working recipe/seed")
+    let captured = await reopened.shutterRecipe(for: persisted)
+    try expect(captured == shot && captured != finder, "lost shutter settings or confused them with finder defaults")
+    var switcher = ShutterRecall(original: captured)
+    try expect(switcher.action(for: shot) == nil, "offered a meaningless restore on an untouched print")
+    var proof = PrintPreviewState(recipe: edited)
+    let stale = proof.request
+    let editedFrame = try await reopened.preview(card.id, recipe: edited, compare: false)
+    guard let restored = switcher.take(for: proof.recipe) else { throw CheckError.fail("missing shutter restore") }
+    proof.choose(restored)
+    try expect(!proof.canSave && !proof.accept(editedFrame, for: stale), "old edit could be saved under the shutter look")
+    let restoredFrame = try await reopened.preview(card.id, recipe: restored, compare: false)
+    try expect(proof.accept(restoredFrame, for: proof.request) && proof.canSave, "restored proof failed to become saveable")
+    try expect(try rgbBytes(restoredFrame.positive) != rgbBytes(editedFrame.positive), "fixture cannot distinguish the two looks")
+    let reprint = try await reopened.makePrint(card.id, recipe: restored)
+    try expect(try rgbBytes(Darkroom.decode(at: reprint, maximumSide: Darkroom.maxSide)) == originalRaster,
+               "an as-shot reprint was not pixel-identical to the shutter print")
+    await reopened.releasePrint(reprint)
+    try expect(switcher.action(for: restored)?.undo == true && switcher.take(for: restored) == edited, "undo lost the working edit")
+    _ = switcher.take(for: edited)
+    switcher.edited()
+    try expect(switcher.action(for: shot) == nil, "manual editing left an unrelated undo behind")
+    let kept = try await reopened.remember(card.id, recipe: restored)
+    try expect(kept.recipe == shot && (try Data(contentsOf: record)) == pristine, "working commit changed shutter evidence")
+    try expect(try await reopened.finderPreferences() == finder, "reprint changed future exposures")
+    try expect(try Data(contentsOf: dir.appendingPathComponent("negative.jpg")) == raw, "recall changed original file")
+    // Missing, invalid and another exposure's valid record cannot retroactively invent a capture look.
+    let other = try await reopened.expose(jpeg: raw, recipe: finder, seed: card.seed)
+    let foreign = try Data(contentsOf: base.appendingPathComponent(other.id.uuidString).appendingPathComponent("shutter-recipe.json"))
+    for bytes in [Data("{}".utf8), foreign, Data(repeating: 0, count: 4097)] {
+        try bytes.write(to: record, options: .atomic)
+        try expect(await reopened.shutterRecipe(for: kept) == nil, "misattributed damaged/foreign shutter metadata")
+    }
+    try fm.removeItem(at: record) // synthetic legacy card with a known working recipe only
+    _ = try await reopened.remember(card.id, recipe: edited)
+    let legacy = await reopened.shutterRecipe(for: kept)
+    try expect(legacy == nil && ShutterRecall(original: legacy).action(for: edited) == nil && !fm.fileExists(atPath: record.path),
+               "restoring legacy edits fabricated a shutter look")
+    try expect(try await reopened.inventory().negatives.count == 2, "missing optional capture record blocked legacy archive")
+    print("PASS  as-shot and working recipes survive reopening; exact original PNG pixels, undo, unmodified finder/JPEG, honest legacy fallback")
+}
+
 private func runArchiveChecks() async throws {
     let fm = FileManager.default
     let base = fm.temporaryDirectory.appendingPathComponent("pg-archive-test-\(UUID().uuidString)", isDirectory: true)
@@ -991,6 +1049,7 @@ private struct CameraLayoutFixture: View {
 
 #if os(iOS)
 final class ArchiveIntegrationTests: XCTestCase {
+    func testRestoreAsShotAfterReopenReprintsOriginalPixelsWithoutChangingFinder() async throws { try await runShutterRecipeChecks() }
     func testDurableNonDestructiveCameraPrintPipeline() async throws { try await runArchiveChecks() }
     func testPortraitShutterStaysPinnedAndUnclipped() async throws { try await runCameraLayoutChecks() }
     func testCameraStaysReadyAcrossDurableCapturesAndReturnsByOrigin() async throws { try await runCameraJourneyChecks() }
@@ -1084,6 +1143,7 @@ final class ArchiveIntegrationTests: XCTestCase {
 @main private struct Runner {
     static func main() async throws {
         try await runArchiveChecks()
+        try await runShutterRecipeChecks()
         try await runFinderChecks()
         try runFinderGeometryChecks()
         try runFinderTapGuards()
