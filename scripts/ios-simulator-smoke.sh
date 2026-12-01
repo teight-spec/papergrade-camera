@@ -67,6 +67,8 @@ python3 scripts/verify-apple-tests.py "$tmp/tests.json" \
   testCommitsOneGeneratedPrintWithAddOnlyPhotos \
   testPortraitShutterStaysPinnedAndUnclipped \
   testCameraStaysReadyAcrossDurableCapturesAndReturnsByOrigin \
+  testStripWindowsMatchRealUprightJPEGAndNeverCropExport \
+  testProofStripFitAndOutlineUseExactlyTheDisplayedFrame \
   testTonalProofMatchesSharedGoldenBins \
   testTonalPreviewUsesPairedBitmapsAndRejectsStaleGenerations
 python3 ios/Tests/simulator_photo_readback.py verify "$id" "$bundle" "$tmp/photos-before.json"

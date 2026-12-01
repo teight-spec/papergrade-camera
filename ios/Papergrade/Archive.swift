@@ -62,12 +62,22 @@ private actor RecentProofReader {
     }
 }
 
+// One optional strip pass at a time; never holds the main archive/export actor
+// while decoding the bounded derivative or processing four papers.
+private actor StripProofLane {
+    func render(_ url: URL, card: Negative, filter: Int, grain: Int, position: StripPosition) throws -> StripBatch {
+        try Darkroom.paperStrips(at: url, originalWidth: card.sourceWidth, originalHeight: card.sourceHeight,
+                               filter: filter, grain: grain, seed: card.seed, position: position)
+    }
+}
+
 // All archive/preview/export work is serialized here; at most one large still is decoded at a time.
 // One directory per negative, no global database. A failed write can never replace a source image.
 actor NegativeArchive {
     static let shared = NegativeArchive()
     static let proofSide = 352
     private let recentProofs = RecentProofReader()
+    private let stripProofs = StripProofLane()
     private let fm = FileManager.default
     private let rootOverride: URL?
     private var activePrints = [String:URL]()
@@ -224,13 +234,13 @@ actor NegativeArchive {
         return try Darkroom.paired(input, film: film)
     }
 
-    func testStrip(_ id: UUID, filter: Int, grain: Int) throws -> [CGImage] {
+    func testStrip(_ id: UUID, filter: Int, grain: Int, position: StripPosition = .whole) async throws -> StripBatch {
+        try Task.checkCancellation()
         let directory = try folder(id), card = try read(directory, id: id)
-        let source = try Darkroom.decode(at: negativeURL(directory), maximumSide: 220)
-        return try Recipe.papers.indices.map { paper in
-            try Task.checkCancellation()
-            return try Darkroom.positive(source, film: PapergradeFilm(paper: paper, filter: filter, grain: grain, seed: card.seed))
-        }
+        let result = try await stripProofs.render(negativeURL(directory), card: card, filter: filter, grain: grain, position: position)
+        try Task.checkCancellation()
+        guard (try read(directory, id: id)).seed == card.seed else { throw StudioError.missing }
+        return result
     }
 
     // Thumbnail first; card.json's atomic exchange is the commit. The previous card remains

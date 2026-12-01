@@ -5,6 +5,10 @@ import UniformTypeIdentifiers
 
 enum Darkroom {
     static let previewSide = 1080
+    static let stripSide = 220
+    // Sufficient decode detail for a 3/8 window before the common 220px crop,
+    // with no allocation of the full camera raster.
+    static let stripWindowDecodeSide = 608
     static let maxSide = 4096
     static let maxPixels = 12_582_912
     static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -35,13 +39,53 @@ enum Darkroom {
     }
     static func decode(at url: URL, maximumSide: Int) throws -> CGImage {
         let src = try source(url), g = try geometry(src)
-        let limit = cappedSide(width: g.w, height: g.h, requested: maximumSide)
+        return try decoded(src, width: g.w, height: g.h, maximumSide: maximumSide)
+    }
+    private static func decoded(_ src: CGImageSource, width: Int, height: Int, maximumSide: Int) throws -> CGImage {
+        let limit = cappedSide(width: width, height: height, requested: maximumSide)
         let options: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: limit,
             kCGImageSourceShouldCacheImmediately: true]
         guard let image = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary),
               image.width <= limit, image.height <= limit else { throw StudioError.badSource }
         return image
+    }
+
+    static func paperStrips(at url: URL, originalWidth: Int, originalHeight: Int, filter: Int, grain: Int,
+                            seed: UInt32, position: StripPosition) throws -> StripBatch {
+        try Task.checkCancellation()
+        let src = try source(url), g = try geometry(src)
+        let (w,h) = (5...8).contains(g.orientation) ? (g.h,g.w) : (g.w,g.h)
+        guard w == originalWidth, h == originalHeight, let window = ProofWindow(position: position, width: w, height: h) else {
+            throw StudioError.badSource
+        }
+        let whole = try decoded(src, width: g.w, height: g.h, maximumSide: position == .whole ? stripSide : stripWindowDecodeSide)
+        try Task.checkCancellation()
+        let input = position == .whole ? whole : try cropStrip(whole, to: window)
+        let tiles = try Recipe.papers.indices.map { paper in
+            try Task.checkCancellation()
+            return try positive(input, film: PapergradeFilm(paper: paper, filter: filter, grain: grain, seed: seed))
+        }
+        return StripBatch(window: window, tiles: tiles)
+    }
+
+    private static func cropStrip(_ image: CGImage, to window: ProofWindow) throws -> CGImage {
+        let scale = min(1, CGFloat(stripSide)/CGFloat(max(window.width, window.height)))
+        let w = max(1, Int((CGFloat(window.width)*scale).rounded()))
+        let h = max(1, Int((CGFloat(window.height)*scale).rounded()))
+        let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4,
+                                  space: sRGB, bitmapInfo: info) else { throw StudioError.badSource }
+        // A normalized clip, not an integer crop of the reduced bitmap. The
+        // same true source edges remain indicated on a differently sized proof.
+        let sx = CGFloat(w)/CGFloat(window.width), sy = CGFloat(h)/CGFloat(window.height)
+        let draw = CGRect(x: -CGFloat(window.x)*sx,
+                          y: -CGFloat(window.sourceHeight-window.y-window.height)*sy,
+                          width: CGFloat(window.sourceWidth)*sx, height: CGFloat(window.sourceHeight)*sy)
+        ctx.interpolationQuality = image.width == window.sourceWidth && image.height == window.sourceHeight && scale == 1 ? .none : .medium
+        ctx.draw(image, in: draw)
+        guard let result = ctx.makeImage() else { throw StudioError.badSource }
+        return result
     }
 
     // One opaque RGBA sRGB bitmap. Core Graphics color-manages the source profile on draw.

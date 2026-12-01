@@ -6,6 +6,8 @@ import android.graphics.*;
 import android.media.ExifInterface;
 import android.net.Uri;
 import android.provider.MediaStore;
+import android.view.View;
+import android.widget.ImageView;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.junit.Test;
@@ -129,6 +131,114 @@ public final class NativeDarkroomTest {
             assertEquals("current print display bin "+i,processed[i],h.at(false,i));b+=processed[i];
         }
         assertEquals(h.samples,a);assertEquals(h.samples,b);
+    }
+    @Test public void stripRegionsMatchRealUprightJpegPixelsAndFitCenterShowsDetail() throws Exception {
+        Context c=isolated();File dir=c.getNoBackupFilesDir();assertTrue(dir.mkdirs());
+        try{
+            for(int orientation:new int[]{1,6}){
+                boolean turn=orientation==6;
+                File jpeg=new File(dir,"edge-detail-"+orientation+".jpg");
+                makeStripChart(jpeg,orientation);byte[] before=digest(jpeg);
+                Darkroom.Plate plate=new Darkroom.Source(jpeg).plate(1440,Darkroom.NEVER);
+                Recipe silver=new Recipe(0,0,0,1984);
+                Recipe coloredCoarse=new Recipe(0,2,2,999);
+                int darkRegion=turn?3:1,lightRegion=turn?7:9;
+                int[][] expected=turn?new int[][]{{225,0,135,90},{0,150,135,90}}:
+                        new int[][]{{0,0,90,135},{150,225,90,135}};
+                Bitmap raw=BitmapFactory.decodeFile(jpeg.getAbsolutePath(),Darkroom.colors());
+                Darkroom.StripProofs whole=plate.strips(0,silver,Darkroom.NEVER);
+                Darkroom.StripProofs dark=plate.strips(darkRegion,silver,Darkroom.NEVER);
+                Darkroom.StripProofs light=plate.strips(lightRegion,silver,Darkroom.NEVER);
+                Darkroom.StripProofs grain=plate.strips(darkRegion,coloredCoarse,Darkroom.NEVER);
+                try{
+                    assertOrderedPixels(raw,dark,expected[0],turn,silver);
+                    assertOrderedPixels(raw,light,expected[1],turn,silver);
+                    assertOrderedPixels(raw,grain,expected[0],turn,coloredCoarse);
+                    Bitmap fullFit=nativeFitTile(c,whole.cards[0]);Bitmap darkFit=nativeFitTile(c,dark.cards[0]);
+                    Bitmap lightFit=nativeFitTile(c,light.cards[0]);
+                    try{
+                        int darkWhole=tail(fullFit,true),brightWhole=tail(fullFit,false);
+                        int darkLocal=tail(darkFit,true),brightLocal=tail(lightFit,false);
+                        assertTrue("Whole FIT_CENTER still contains both edge windows",darkWhole>10 && brightWhole>10);
+                        assertTrue("Actual local tile makes the dark detail occupy more screen pixels",darkLocal>3*darkWhole);
+                        assertTrue("Actual local tile makes the bright detail occupy more screen pixels",brightLocal>3*brightWhole);
+                        assertTrue("Letterbox exists in the view but not the local card",fullFit.getPixel(0,0)==0xffdf5171);
+                        int first=fitSample(darkFit,dark.cards[0],turn?326-expected[0][0]:15,turn?15:33);
+                        int second=fitSample(darkFit,dark.cards[0],turn?326-expected[0][0]:21,turn?21:33);
+                        assertTrue("Two actual dark bands survive FIT_CENTER projection",Math.abs(first-second)>=5);
+                        System.out.println("Papergrade strip orientation "+orientation+" 63x48: dark "
+                                +darkWhole+" → "+darkLocal+", light "+brightWhole+" → "+brightLocal
+                                +", adjacent dark bands "+first+" / "+second);
+                    }finally{fullFit.recycle();darkFit.recycle();lightFit.recycle();}
+                }finally{raw.recycle();whole.recycle();dark.recycle();light.recycle();grain.recycle();}
+                assertArrayEquals("Both strip positions leave original JPEG bytes intact",before,digest(jpeg));
+            }
+
+            // The last 2x2 corner is one real pixel, not empty or padded.
+            Upright tiny=new Upright(2,2,1);
+            Darkroom.Plate sample=new Darkroom.Plate(tiny,tiny,new int[]{0xff000000,0xff555555,0xffaaaaaa,0xffffffff});
+            Recipe hard=new Recipe(2,0,0,0);
+            Darkroom.StripProofs right=sample.strips(9,hard,Darkroom.NEVER);
+            try{
+                assertEquals(1,right.cards[2].getWidth());assertEquals(1,right.cards[2].getHeight());
+                assertEquals(hard.film.pixel(0xffffffff,1,1),right.cards[2].getPixel(0,0));
+            }finally{right.recycle();}
+        }finally{ExposureStore.discard(dir);}
+    }
+    private static void makeStripChart(File jpeg,int orientation) throws Exception{
+        Bitmap b=Bitmap.createBitmap(240,360,Bitmap.Config.ARGB_8888);int[] row=new int[240];
+        try{
+            for(int y=0;y<360;y++){
+                for(int x=0;x<240;x++){
+                    int code=143;
+                    if(x>=12 && x<84 && y>=14 && y<68)code=((x-12)/6)%2==0?19:37;
+                    if(x>=156 && x<228 && y>=292 && y<346)code=((x-156)/6)%2==0?214:238;
+                    row[x]=0xff000000|0x010101*code;
+                }
+                b.setPixels(row,0,240,0,y,240,1);
+            }
+            try(FileOutputStream out=new FileOutputStream(jpeg)){assertTrue(b.compress(Bitmap.CompressFormat.JPEG,98,out));}
+        }finally{b.recycle();}
+        ExifInterface exif=new ExifInterface(jpeg.getAbsolutePath());
+        exif.setAttribute(ExifInterface.TAG_ORIENTATION,Integer.toString(orientation));exif.saveAttributes();
+    }
+    private static void assertOrderedPixels(Bitmap raw,Darkroom.StripProofs set,int[] expected,boolean turn,Recipe look){
+        assertArrayEquals(expected,new int[]{set.window.x,set.window.y,set.window.w,set.window.h});
+        for(int p=0;p<4;p++){
+            Recipe paper=look.change(0,p);Bitmap actual=set.cards[p];
+            assertEquals(expected[2],actual.getWidth());assertEquals(expected[3],actual.getHeight());
+            for(int y=0;y<actual.getHeight();y++)for(int x=0;x<actual.getWidth();x++){
+                int gx=expected[0]+x,gy=expected[1]+y;
+                // Independent explicit EXIF 6 map from the decoded JPEG, not StripWindow/Upright.
+                int encoded=turn?raw.getPixel(gy,359-gx):raw.getPixel(gx,gy);
+                assertEquals(paper.film.pixel(encoded,gx,gy),actual.getPixel(x,y));
+            }
+        }
+    }
+    private static Bitmap nativeFitTile(Context c,Bitmap source){
+        Bitmap result=Bitmap.createBitmap(63,48,Bitmap.Config.ARGB_8888);
+        result.eraseColor(0xffdf5171);
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(()->{
+            ImageView tile=new ImageView(c);tile.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            tile.setImageBitmap(source);
+            tile.measure(View.MeasureSpec.makeMeasureSpec(63,View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(48,View.MeasureSpec.EXACTLY));
+            tile.layout(0,0,63,48);tile.draw(new Canvas(result));
+        });
+        return result;
+    }
+    private static int tail(Bitmap fit,boolean dark){
+        int count=0;
+        for(int y=0;y<48;y++)for(int x=0;x<63;x++){
+            int p=fit.getPixel(x,y),q=p&255;
+            if(p==(0xff000000|q*0x010101) && (dark?q<70:q>180))count++;
+        }
+        return count;
+    }
+    private static int fitSample(Bitmap fit,Bitmap source,int x,int y){
+        float scale=Math.min(63f/source.getWidth(),48f/source.getHeight());
+        return fit.getPixel((int)((63-source.getWidth()*scale)*.5f+(x+.5f)*scale),
+                (int)((48-source.getHeight()*scale)*.5f+(y+.5f)*scale))&255;
     }
     @Test public void recentUsesCommittedIdentityAndReadOnlyThumbnailWithoutRevivingDeletedPath() throws Exception {
         Context c=isolated();ExposureStore store=new ExposureStore(c);

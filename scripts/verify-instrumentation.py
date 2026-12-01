@@ -10,6 +10,7 @@ required = {
     "NativeDarkroomTest.cancelThenPublishThenRemovePrivateNegative",
     "NativeDarkroomTest.recentUsesCommittedIdentityAndReadOnlyThumbnailWithoutRevivingDeletedPath",
     "NativeDarkroomTest.tonalPairMatchesBitmapsAndKeepsNeutralReferenceAcrossLooks",
+    "NativeDarkroomTest.stripRegionsMatchRealUprightJpegPixelsAndFitCenterShowsDetail",
     "NativeNavigationTest.contactSheetIndependentOfCameraPermissionAndBackWorks",
 }
 if len(sys.argv) != 2:

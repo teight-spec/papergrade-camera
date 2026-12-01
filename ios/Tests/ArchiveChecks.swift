@@ -102,7 +102,7 @@ private func runArchiveChecks() async throws {
     print("PASS  JPEG capture and oriented crop-free PNG; no source GPS/EXIF comment, original unchanged")
 
     let edited = Recipe(paper: 2, filter: 2, grain: 2)
-    let testStrip = try await archive.testStrip(n.id, filter: edited.filter, grain: edited.grain)
+    let testStrip = try await archive.testStrip(n.id, filter: edited.filter, grain: edited.grain).tiles
     try expect(testStrip.count == 4, "missing paper samples")
     let chips = try testStrip.map(rgbBytes)
     try expect(Set(chips.map { Data($0) }).count == 4, "paper strip tiles should use four distinct real renderings")
@@ -661,6 +661,223 @@ private struct CameraJourneyLayoutFixture: View {
     print("PASS  actual header, recent tile, recipe label and 76pt shutter render at 320×570/390×742, same center and ≈12pt lower inset")
 }
 
+// Same authored precursor as shared/strip_geometry.py. Encode a real lossy JPEG
+// twice, with an upright tag and with EXIF-6, without bundling any fixture media.
+private func authoredStripJPEG(orientation: Int) throws -> Data {
+    let source = try opaqueFixture(240,360) { x,y in
+        let value: UInt8
+        if (12..<84).contains(x) && (14..<68).contains(y) { value = ((x-12)/6).isMultiple(of: 2) ? 19 : 37 }
+        else if (156..<228).contains(x) && (292..<346).contains(y) { value = ((x-156)/6).isMultiple(of: 2) ? 214 : 238 }
+        else { value = 143 }
+        return (value,value,value)
+    }
+    return try encodeStripTestJPEG(source, orientation: orientation)
+}
+private func encodeStripTestJPEG(_ source: CGImage, orientation: Int) throws -> Data {
+    let output = NSMutableData()
+    guard let dest = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil) else { throw StudioError.write }
+    let options: [CFString:Any] = [kCGImagePropertyOrientation: orientation, kCGImageDestinationLossyCompressionQuality: 0.94]
+    CGImageDestinationAddImage(dest, source, options as CFDictionary)
+    guard CGImageDestinationFinalize(dest) else { throw StudioError.write }
+    return output as Data
+}
+private struct AuthoredStripFixture {
+    let bytes: Data
+    let negative: Negative
+    let uprightSource: CGImage
+    let dark: StripPosition
+    let pale: StripPosition
+    let darkWindow: CGRect
+    let paleWindow: CGRect
+    let darkCenter: CGPoint
+    let paleCenter: CGPoint
+
+    static func archive(_ rotated: Bool, in archive: NegativeArchive, under root: URL, recipe: Recipe) async throws -> Self {
+        let bytes = try authoredStripJPEG(orientation: rotated ? 6 : 1)
+        let item = try await archive.expose(jpeg: bytes, recipe: recipe, seed: 0x31AE)
+        let path = root.appendingPathComponent(item.id.uuidString).appendingPathComponent("negative.jpg")
+        let decoded = try Darkroom.decode(at: path, maximumSide: 360)
+        let dims = rotated ? (360,240) : (240,360)
+        try expect(decoded.width == dims.0 && decoded.height == dims.1, "fixture orientation was not baked")
+        return Self(bytes: bytes, negative: item, uprightSource: decoded,
+            dark: rotated ? .upperRight : .upperLeft, pale: rotated ? .lowerLeft : .lowerRight,
+            darkWindow: rotated ? CGRect(x: 225,y: 0,width: 135,height: 90) : CGRect(x: 0,y: 0,width: 90,height: 135),
+            paleWindow: rotated ? CGRect(x: 0,y: 150,width: 135,height: 90) : CGRect(x: 150,y: 225,width: 90,height: 135),
+            darkCenter: rotated ? CGPoint(x: 319,y: 48) : CGPoint(x: 48,y: 41),
+            paleCenter: rotated ? CGPoint(x: 41,y: 192) : CGPoint(x: 192,y: 319))
+    }
+}
+private func checkStripCodes(_ batch: StripBatch, in box: CGRect, input: CGImage, filter: Int, grain: Int, seed: UInt32) throws {
+    // The expected rectangle and source sampling are independent of the product
+    // geometry and crop rasterizer. Compare every native rendered paper pixel.
+    let w = Int(box.width), h = Int(box.height), x0 = Int(box.minX), y0 = Int(box.minY)
+    let win = batch.window
+    try expect(win.x == x0 && win.y == y0 && win.width == w && win.height == h,
+               "unexpected upright proof window: (win)")
+    try expect(batch.tiles.count == 4 && batch.tiles.allSatisfy { $0.width == w && $0.height == h },
+               "paper crops disagree or letterbox pixels leaked into the raster")
+    let decoded = try rgbBytes(input)
+    for (paper, tile) in batch.tiles.enumerated() {
+        let actual = try rgbBytes(tile), film = PapergradeFilm(paper: paper, filter: filter, grain: grain, seed: seed)
+        for y in 0..<h { for x in 0..<w {
+            let origin = 4*((y+y0)*input.width+x+x0), i = 4*(y*w+x)
+            let want = film.gray(decoded[origin], decoded[origin+1], decoded[origin+2], x: x, y: y)
+            if actual[i] != want || actual[i+1] != want || actual[i+2] != want {
+                throw CheckError.fail("paper (paper) differs from actual source crop at (x),(y): (actual[i]) vs (want)")
+            }
+        } }
+    }
+}
+
+@MainActor private func runProofRegionChecks() async throws {
+    let fm = FileManager.default, base = fm.temporaryDirectory.appendingPathComponent("pg-strip-(UUID().uuidString)", isDirectory: true)
+    defer { try? fm.removeItem(at: base) }
+    let archive = NegativeArchive(root: base)
+    let recipe = Recipe(paper: 1, filter: 2, grain: 2)
+    try expect(StripPosition.allCases.map { $0.title } == ["整张","左上","上方","右上","左侧","中央","右侧","左下","下方","右下"],
+               "menu order no longer corresponds to upright row-major positions")
+    for rotate in [false,true] {
+        let f = try await AuthoredStripFixture.archive(rotate, in: archive, under: base, recipe: recipe)
+        let n = f.negative
+        var state = StripReviewState(negativeID: n.id, recipe: recipe)
+        let wholeKey = state.request
+        let whole = try await archive.testStrip(n.id, filter: recipe.filter, grain: recipe.grain)
+        try expect(state.position == .whole && state.accept(whole, for: wholeKey) && state.outline == nil &&
+                   whole.window.width == n.sourceWidth && whole.window.height == n.sourceHeight,
+                   "the default is not the entire original, or shows a spurious mask")
+        let full = try await archive.preview(n.id, recipe: recipe, compare: true)
+        var review = PrintPreviewState(recipe: recipe)
+        review.setExpanded(true)
+        let unchanged = review.request
+        try expect(review.accept(full, for: unchanged) && review.canSave, "full proof did not become exportable")
+
+        state.choose(f.dark)
+        let obsoleteDark = state.request
+        let dark = try await archive.testStrip(n.id, filter: recipe.filter, grain: recipe.grain, position: f.dark)
+        state.choose(f.pale); state.choose(f.dark)
+        try expect(!state.accept(dark, for: obsoleteDark) && !state.accept(whole, for: wholeKey) &&
+                   state.waiting && state.batch == nil && state.outline == nil, "a stale crop resurfaced after rapid A→B→A")
+        let darkerKey = state.request
+        try expect(state.accept(dark, for: darkerKey) && state.outline?.position == f.dark, "new valid region did not leave a frame")
+        try checkStripCodes(dark, in: f.darkWindow, input: f.uprightSource, filter: recipe.filter, grain: recipe.grain, seed: n.seed)
+
+        var newPaper = recipe; newPaper.paper = 3
+        state.configure(newPaper)
+        try expect(state.request == darkerKey && state.batch != nil && state.outline == dark.window,
+                   "paper selection reprocessed all four tiles or dropped their matched outline")
+        state.choose(f.pale)
+        let oldPale = state.request
+        let pale = try await archive.testStrip(n.id, filter: recipe.filter, grain: recipe.grain, position: f.pale)
+        try checkStripCodes(pale, in: f.paleWindow, input: f.uprightSource, filter: recipe.filter, grain: recipe.grain, seed: n.seed)
+        let darkGray = try rgbBytes(dark.tiles[0]), paleGray = try rgbBytes(pale.tiles[0])
+        let lo = stride(from: 0, to: darkGray.count, by: 4).map { darkGray[$0] }
+        let hi = stride(from: 0, to: paleGray.count, by: 4).map { paleGray[$0] }
+        try expect(lo.min() ?? 255 < 30 && hi.max() ?? 0 > 230 && Set(lo.filter { $0 < 84 }).count > 5 &&
+                   Set(hi.filter { $0 > 185 }).count > 8, "representative edge zones lost genuine dark/pale texture")
+        var changed = newPaper
+        changed.filter = 3; changed.grain = 1; state.configure(changed)
+        try expect(!state.accept(pale, for: oldPale) && state.position == f.pale && state.batch == nil,
+                   "an obsolete filter/grain produced an active crop")
+        let latest = state.request
+        let filtered = try await archive.testStrip(n.id, filter: changed.filter, grain: changed.grain, position: f.pale)
+        try expect(state.accept(filtered, for: latest), "new settings did not resolve same region")
+        try checkStripCodes(filtered, in: f.paleWindow, input: f.uprightSource, filter: changed.filter, grain: changed.grain, seed: n.seed)
+        try expect(review.request == unchanged && review.visible === full.positive && review.canSave &&
+                   review.tonal?.negative.count == full.tonal?.negative.count,
+                   "strip requests interfered with the full print or toner comparison")
+
+        // Change paper while a region remains selected, then save normally. The
+        // archive/export APIs never see a region or a destructive crop.
+        _ = try await archive.remember(n.id, recipe: changed)
+        let export = try await archive.makePrint(n.id, recipe: changed)
+        let png = try Darkroom.decode(at: export, maximumSide: 360)
+        let independentFull = try Darkroom.positive(f.uprightSource, film: PapergradeFilm(paper: changed.paper, filter: changed.filter, grain: changed.grain, seed: n.seed))
+        try expect(png.width == n.sourceWidth && png.height == n.sourceHeight &&
+                   rgbBytes(png) == rgbBytes(independentFull), "export used a proof window or the wrong paper")
+        let exports = try fm.contentsOfDirectory(atPath: export.deletingLastPathComponent().path)
+        try expect(exports.count == 1, "changing a window wrote an extra raster")
+        await archive.releasePrint(export)
+        let original = base.appendingPathComponent(n.id.uuidString).appendingPathComponent("negative.jpg")
+        try expect(try Data(contentsOf: original) == f.bytes, "proof or save modified the JPEG")
+        state.close()
+        try expect(state.position == .whole && state.outline == nil && !state.accept(filtered, for: latest),
+                   "exit retained a recipe window or let previous work republish")
+    }
+
+    for (w,h,box) in [(2,2,CGRect(x: 1,y: 1,width: 1,height: 1)), (7,9,CGRect(x: 4,y: 5,width: 3,height: 4))] {
+        let source = try opaqueFixture(w,h) { x,y in (UInt8(70+11*x), UInt8(40+14*y), UInt8(110+10*y)) }
+        let bytes = try encodeStripTestJPEG(source, orientation: 1)
+        let n = try await archive.expose(jpeg: bytes, recipe: Recipe(), seed: 17)
+        let path = base.appendingPathComponent(n.id.uuidString).appendingPathComponent("negative.jpg")
+        let pixels = try Darkroom.decode(at: path, maximumSide: 30)
+        let batch = try await archive.testStrip(n.id, filter: 3, grain: 0, position: .lowerRight)
+        try checkStripCodes(batch, in: box, input: pixels, filter: 3, grain: 0, seed: n.seed)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await archive.testStrip(n.id, filter: 0, grain: 0, position: .upperLeft)
+        }
+        do { _ = try await cancelled.value; throw CheckError.fail("cancelled strip lane published") } catch is CancellationError {}
+    }
+    print("PASS  original EXIF 1/6 fixtures, exact four-paper ROI pixels, tiny/odd edges, stale/cancelled requests, whole-frame export and unchanged original")
+}
+
+@MainActor private func runProofFittingChecks() async throws {
+    let fm = FileManager.default, base = fm.temporaryDirectory.appendingPathComponent("pg-strip-layout-(UUID().uuidString)", isDirectory: true)
+    defer { try? fm.removeItem(at: base) }
+    let archive = NegativeArchive(root: base)
+    let backdrop = Color(red: 0.70, green: 0.035, blue: 0.45)
+    func render(_ image: CGImage, outline: ProofWindow? = nil, width: Int, height: Int, inset: CGFloat = 0) throws -> [UInt8] {
+        let renderer = ImageRenderer(content: ProofFittedImage(image: image, outline: outline).padding(inset)
+            .frame(width: CGFloat(width), height: CGFloat(height)).background(backdrop))
+        renderer.scale = 1
+        guard let result = renderer.cgImage, result.width == width && result.height == height else {
+            throw CheckError.fail("native proof did not render at bounded size")
+        }
+        return try rgbBytes(result)
+    }
+    // Independent test geometry; does not use FinderGeometry.fit or ProofWindow.project.
+    func fit(sourceW: Int, sourceH: Int, width: Int, height: Int, inset: Double = 0) -> (Double,Double,Double) {
+        let scale = min((Double(width)-2*inset)/Double(sourceW),(Double(height)-2*inset)/Double(sourceH))
+        return ((Double(width)-Double(sourceW)*scale)/2, (Double(height)-Double(sourceH)*scale)/2, scale)
+    }
+
+    for rotate in [false,true] {
+        let f = try await AuthoredStripFixture.archive(rotate, in: archive, under: base, recipe: Recipe())
+        let n = f.negative
+        let defaultStrip = try await archive.testStrip(n.id, filter: 0, grain: 0)
+        let full = try await archive.preview(n.id, recipe: Recipe(), compare: false)
+        let crop = try await archive.testStrip(n.id, filter: 0, grain: 0, position: f.dark)
+        let small = try render(defaultStrip.tiles[0], width: 64, height: 48)
+        let (tileX,tileY,tileScale) = fit(sourceW: n.sourceWidth, sourceH: n.sourceHeight, width: 64, height: 48)
+        func tile(_ p: CGPoint) -> UInt8 { small[(Int(tileY+Double(p.y)*tileScale)*64+Int(tileX+Double(p.x)*tileScale))*4] }
+        try expect(tile(f.darkCenter) < 75 && tile(f.paleCenter) > 190 && small[0] > 140 && small[1] < 45,
+                   "real whole-frame tile clipped off a detail patch or painted its letterbox")
+
+        let w = 192, h = 192
+        let plain = try render(full.positive, width: w, height: h, inset: 6)
+        let defaultFrame = try render(full.positive, outline: defaultStrip.window, width: w, height: h, inset: 6)
+        let marked = try render(full.positive, outline: crop.window, width: w, height: h, inset: 6)
+        try expect(plain == defaultFrame, "整张 added an outline or modified the proof")
+        let (left,top,pitch) = fit(sourceW: n.sourceWidth, sourceH: n.sourceHeight, width: w, height: h, inset: 6)
+        let expectX = left + Double(f.darkWindow.minX)*pitch, expectY = top + Double(f.darkWindow.minY)*pitch
+        let expectRight = left + Double(f.darkWindow.maxX)*pitch, expectBottom = top + Double(f.darkWindow.maxY)*pitch
+        var minX = w, minY = h, maxX = -1, maxY = -1, darkStroke = false, lightStroke = false
+        for y in 0..<h { for x in 0..<w {
+            let i = 4*(y*w+x)
+            if plain[i] == marked[i] && plain[i+1] == marked[i+1] && plain[i+2] == marked[i+2] { continue }
+            minX = min(minX,x); minY = min(minY,y); maxX = max(maxX,x); maxY = max(maxY,y)
+            darkStroke = darkStroke || marked[i] < 20
+            lightStroke = lightStroke || marked[i] > 240
+            try expect(Double(x) <= expectX+4 || Double(x) >= expectRight-5 || Double(y) <= expectY+4 || Double(y) >= expectBottom-5,
+                       "ROI is a mask or modifies the full proof interior")
+        } }
+        try expect(abs(Double(minX)-expectX) <= 1 && abs(Double(minY)-expectY) <= 1 &&
+                   abs(Double(maxX+1)-expectRight) <= 1 && abs(Double(maxY+1)-expectBottom) <= 1 && darkStroke && lightStroke,
+                   "native edge box differs from upright window: actual (minX),(minY)–(maxX),(maxY)")
+    }
+    print("PASS  true SwiftUI whole-fit thumbnails preserve both small edge patches; two-tone ROI matches full image bounds and touches no interior")
+}
+
 // Deliberately huge intrinsic finder plus simple geometric chrome. Use the actual
 // CameraPortrait (ViewThatFits, insets, and layout), never another implementation.
 private struct CameraLayoutFixture: View {
@@ -714,6 +931,8 @@ final class ArchiveIntegrationTests: XCTestCase {
     func testPortraitShutterStaysPinnedAndUnclipped() async throws { try await runCameraLayoutChecks() }
     func testCameraStaysReadyAcrossDurableCapturesAndReturnsByOrigin() async throws { try await runCameraJourneyChecks() }
     func testTonalProofMatchesSharedGoldenBins() throws { try runTonalGoldenChecks() }
+    func testStripWindowsMatchRealUprightJPEGAndNeverCropExport() async throws { try await runProofRegionChecks() }
+    func testProofStripFitAndOutlineUseExactlyTheDisplayedFrame() async throws { try await runProofFittingChecks() }
     func testTonalPreviewUsesPairedBitmapsAndRejectsStaleGenerations() async throws { try await runTonalPreviewChecks() }
     func testFinderExpiresAndRecoversWithoutSessionInterruption() async throws { try await runFinderChecks() }
     func testFinderMapsOnlyCurrentAspectFitImageToCameraPixels() async throws {
@@ -808,6 +1027,8 @@ final class ArchiveIntegrationTests: XCTestCase {
         try runTonalGoldenChecks()
         try await runTonalPreviewChecks()
         try await runCameraJourneyChecks()
+        try await runProofRegionChecks()
+        try await runProofFittingChecks()
     }
 }
 #endif

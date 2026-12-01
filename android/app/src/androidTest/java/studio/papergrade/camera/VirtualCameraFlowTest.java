@@ -10,6 +10,7 @@ import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Rect;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
@@ -27,6 +28,7 @@ import android.view.MotionEvent;
 import android.view.PixelCopy;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.GridView;
 import android.widget.ImageView;
 import android.widget.TextView;
@@ -68,7 +70,7 @@ public final class VirtualCameraFlowTest {
     private static final String REFERENCE="这张底片的中性灰阶参考，未应用相纸、滤镜或颗粒。";
     private static final String PICTURES="Pictures/Papergrade/";
 
-    @Test(timeout=235_000L)
+    @Test(timeout=285_000L)
     public void rearCameraFrameThenShutterThenReopenedNegativeThenPrint() throws Exception {
         String optIn=InstrumentationRegistry.getArguments().getString("papergradeVirtualCamera");
         assumeTrue("Virtual camera smoke test is opt-in on a disposable AVD", "true".equalsIgnoreCase(optIn));
@@ -152,7 +154,16 @@ public final class VirtualCameraFlowTest {
                 Set<Long> preexisting=matchingPrints(resolver,reopened.id);
                 int grade=(reopened.recipe.paper+1)%Recipe.PAPERS.length;
                 String strip="试条 "+(grade+1)+"，"+Recipe.PAPERS[grade];
+                exerciseStripPositions(inst,gallery,negative.layout);
                 exerciseTonalPanel(inst,gallery,strip);
+                // Paper selection changed the whole print, but not the viewing window or its four looks.
+                awaitRegion(gallery,"右上",null);
+                ImageReading beforeWhole=read(gallery,root->reading(root,PROOF));assertNotNull(beforeWhole);
+                chooseStripRegion(inst,gallery,"整张");
+                awaitRegion(gallery,"整张",beforeWhole.bitmap);
+                // Also save while a detail remains active: this still publishes the whole PNG.
+                chooseStripRegion(inst,gallery,"左上");
+                awaitRegion(gallery,"左上",beforeWhole.bitmap);
                 await("selected, re-rendered, original-size proof",15_000,()->read(gallery,root->{
                     View selected=find(root,v->description(v).startsWith(strip) && v.isSelected());
                     return selected!=null && proofsReady(root) && visibleText(root).contains(
@@ -252,6 +263,89 @@ public final class VirtualCameraFlowTest {
     private static boolean reviewMatches(View root,ExposureStore.Shot expected,String origin){
         return find(root,described(origin))!=null && visibleText(root).contains("底片 "+expected.shortId())
                 && proofsReady(root);
+    }
+
+    private static void exerciseStripPositions(Instrumentation inst,ActivityScenario<CameraActivity> gallery,Upright full)
+            throws Exception {
+        ImageReading paper=awaitRegion(gallery,"整张",null);
+        Bitmap baseline=read(gallery,root->cardBitmap(root,1));
+        assertNotNull(baseline);
+        chooseStripRegion(inst,gallery,"左上");
+        // Replace quickly; do not await the old strip job. The final proof must be for the last option.
+        chooseStripRegion(inst,gallery,"右上");
+        ImageReading placed=awaitRegion(gallery,"右上",paper.bitmap);
+        assertSame("Window is only an annotation on the same frame",paper.view,placed.view);
+        Bitmap crop=read(gallery,root->cardBitmap(root,1));assertNotNull(crop);
+        assertFalse("The actual small paper raster changed, not only its title",baseline.sameAs(crop));
+        assertTrue(read(gallery,root->{
+            ImageReading visible=reading(root,PROOF);
+            return visible!=null && windowEdgeRendered(visible,full);
+        }));
+    }
+    private static void chooseStripRegion(Instrumentation inst,ActivityScenario<CameraActivity> gallery,String label) throws Exception{
+        tap(inst,await("native strip-position control",8500,()->read(gallery,root->point(root,
+                v->v instanceof TextView && description(v).startsWith("试条位置："),true))));
+        tap(inst,await("native single-choice dialog option "+label,8500,()->dialogOption(inst,label)));
+    }
+    private static Rect dialogOption(Instrumentation inst,String label){
+        AccessibilityNodeInfo root=inst.getUiAutomation().getRootInActiveWindow();
+        if(root==null)return null;
+        boolean dialog=false;
+        for(AccessibilityNodeInfo n:root.findAccessibilityNodeInfosByText("试条位置")){
+            if("试条位置".contentEquals(n.getText()==null?"":n.getText())){dialog=true;break;}
+        }
+        if(!dialog)return null;
+        for(AccessibilityNodeInfo n:root.findAccessibilityNodeInfosByText(label)){
+            if(n.getText()==null || !label.contentEquals(n.getText()) || !n.isVisibleToUser() || !n.isEnabled())continue;
+            Rect bounds=new Rect();n.getBoundsInScreen(bounds);
+            if(bounds.width()>=16 && bounds.height()>=16)return bounds;
+        }
+        return null;
+    }
+    private static ImageReading awaitRegion(ActivityScenario<CameraActivity> gallery,String label,Bitmap unchanged) throws Exception{
+        return await("actual "+label+" strips with matched whole-frame proof",12_000,()->read(gallery,root->{
+            ImageReading current=reading(root,PROOF);
+            if(current==null || !proofsReady(root) || find(root,text("试条位置 · "+label))==null)return null;
+            CharSequence desc=ViewCompat.getStateDescription(current.view);
+            if("整张".equals(label)?desc!=null:desc==null || !desc.toString().startsWith("试条位置："+label))return null;
+            if(unchanged!=null)assertSame("Region does not repaint or crop the full print",unchanged,current.bitmap);
+            for(int n=1;n<=4;n++){
+                Bitmap b=cardBitmap(root,n);if(b==null)return null;
+                ProofPixels.distribution(b);
+            }
+            return current;
+        }));
+    }
+    private static Bitmap cardBitmap(View root,int n){
+        String prefix="试条 "+n+"，";
+        View card=find(root,v->description(v).startsWith(prefix));
+        View image=find(card,v->laidOutBitmap(v)!=null);
+        return laidOutBitmap(image);
+    }
+    /** Read the actual onDraw result. With the top-right choice the inner left border is
+     * 5/8 across the fitted image (with integer source-edge rounding), not the View width. */
+    private static boolean windowEdgeRendered(ImageReading seen,Upright full){
+        ImageView view=seen.view;
+        assertEquals(ImageView.ScaleType.FIT_CENTER,view.getScaleType());
+        assertFalse("The outline must not consume preview gestures",view.isClickable() || view.isLongClickable());
+        int vw=view.getWidth(),vh=view.getHeight();
+        float scale=Math.min((float)vw/seen.bitmap.getWidth(),(float)vh/seen.bitmap.getHeight());
+        float dw=seen.bitmap.getWidth()*scale,dh=seen.bitmap.getHeight()*scale;
+        float left=(vw-dw)/2,top=(vh-dh)/2;
+        int spanW=(3*full.w+7)/8,spanH=(3*full.h+7)/8;
+        int x=Math.round(left+dw*(full.w-spanW)/full.w),y=Math.round(top+dh*spanH/(2f*full.h));
+        Bitmap onScreen=Bitmap.createBitmap(vw,vh,Bitmap.Config.ARGB_8888);
+        try{
+            view.draw(new Canvas(onScreen));
+            int radius=Math.max(2,Math.round(2*view.getResources().getDisplayMetrics().density));
+            for(int dx=-radius;dx<=radius;dx++){
+                if(x+dx<0 || x+dx>=vw || y<0 || y>=vh)continue;
+                int p=onScreen.getPixel(x+dx,y),r=(p>>>16)&255,b=p&255;
+                // The warm registration line is not encoded in the achromatic print bitmap.
+                if(r-b>=8 && r>=180)return true;
+            }
+            return false;
+        }finally{onScreen.recycle();}
     }
 
     private static void exerciseTonalPanel(Instrumentation inst,ActivityScenario<CameraActivity> gallery,

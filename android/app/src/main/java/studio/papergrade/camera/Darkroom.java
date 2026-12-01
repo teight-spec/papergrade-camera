@@ -37,6 +37,13 @@ final class Darkroom {
         final TonePreview tone;
         Proof(Bitmap print,TonePreview tone){this.print=print;this.tone=tone;}
     }
+    static final int STRIP_EDGE=170;
+    static final class StripProofs {
+        final StripWindow window;
+        final Bitmap[] cards;
+        StripProofs(StripWindow window,Bitmap[] cards){this.window=window;this.cards=cards;}
+        void recycle(){for(Bitmap b:cards)if(b!=null)b.recycle();}
+    }
     /** One small sRGB decode backs the print proof and all four real test strips. */
     static final class Plate {
         final Upright full,small;final int[] pixels;
@@ -64,6 +71,73 @@ final class Darkroom {
                 }
             }
             return new Plate(full,new Upright(w,h,1),out);
+        }
+        /** From the existing decoded plate only. Four papers share one RGB crop/reduction. */
+        StripProofs strips(int region,Recipe look,Cancel cancel) throws IOException {
+            check(cancel);
+            StripWindow box=StripWindow.in(full.w,full.h,region);
+            Bitmap[] cards=new Bitmap[Recipe.PAPERS.length];
+            StripProofs result=new StripProofs(box,cards);
+            boolean complete=false;
+            try {
+                if(region==0){
+                    // Preserve the ordinary whole-frame strip raster and its fit.
+                    Plate reduced=downsampleForStrips(STRIP_EDGE,cancel);
+                    for(int p=0;p<cards.length;p++)cards[p]=reduced.paint(STRIP_EDGE,look.change(0,p),cancel);
+                }else{
+                    StripSamples reduced=sampleWindow(box,cancel);
+                    for(int p=0;p<cards.length;p++)cards[p]=reduced.paper(look.change(0,p),cancel);
+                }
+                check(cancel);complete=true;return result;
+            }finally{if(!complete)result.recycle();}
+        }
+        private StripSamples sampleWindow(StripWindow box,Cancel cancel) throws IOException {
+            double scale=Math.min(Math.min((double)small.w/full.w,(double)small.h/full.h),
+                    (double)STRIP_EDGE/Math.max(box.w,box.h));
+            int w=Math.max(1,(int)Math.round(box.w*scale)),h=Math.max(1,(int)Math.round(box.h*scale));
+            int[] output=new int[w*h];int step=small.rowStep(small.sw);
+            double dx=(double)small.w/full.w,dy=(double)small.h/full.h;
+            for(int y=0;y<h;y++){
+                if((y&7)==0)check(cancel);
+                double beginY=(box.y+(double)box.h*y/h)*dy,endY=(box.y+(double)box.h*(y+1)/h)*dy;
+                int top=Math.max(0,(int)Math.floor(beginY)),endRow=Math.min(small.h,(int)Math.ceil(endY));
+                for(int x=0;x<w;x++){
+                    double beginX=(box.x+(double)box.w*x/w)*dx,endX=(box.x+(double)box.w*(x+1)/w)*dx;
+                    int left=Math.max(0,(int)Math.floor(beginX)),endCol=Math.min(small.w,(int)Math.ceil(endX));
+                    double r=0,g=0,b=0,total=0;
+                    for(int sy=top;sy<endRow;sy++){
+                        double wy=Math.min(endY,sy+1)-Math.max(beginY,sy);
+                        int at=small.sy(left,sy)*small.sw+small.sx(left,sy);
+                        for(int sx=left;sx<endCol;sx++,at+=step){
+                            double weight=wy*(Math.min(endX,sx+1)-Math.max(beginX,sx));
+                            int p=pixels[at];r+=weight*((p>>>16)&255);g+=weight*((p>>>8)&255);b+=weight*(p&255);
+                            total+=weight;
+                        }
+                    }
+                    output[y*w+x]=0xff000000|((int)Math.round(r/total)<<16)
+                            |((int)Math.round(g/total)<<8)|(int)Math.round(b/total);
+                }
+            }
+            return new StripSamples(box,w,h,output);
+        }
+        private static final class StripSamples {
+            final StripWindow box;final int w,h;final int[] pixels;
+            StripSamples(StripWindow box,int w,int h,int[] pixels){this.box=box;this.w=w;this.h=h;this.pixels=pixels;}
+            Bitmap paper(Recipe look,Cancel cancel) throws IOException {
+                check(cancel);
+                Bitmap b=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);boolean okay=false;
+                try{
+                    int[] row=new int[w],xx=new int[w];
+                    for(int x=0;x<w;x++)xx[x]=box.x+(int)((long)x*box.w/w);
+                    for(int y=0;y<h;y++){
+                        if((y&15)==0)check(cancel);
+                        int yy=box.y+(int)((long)y*box.h/h);
+                        for(int x=0;x<w;x++)row[x]=look.film.pixel(pixels[y*w+x],xx[x],yy);
+                        b.setPixels(row,0,w,0,y,w,1);
+                    }
+                    okay=true;return b;
+                }finally{if(!okay)b.recycle();}
+            }
         }
         Bitmap paint(int maxEdge,Recipe recipe,Cancel cancel) throws IOException {
             return proof(maxEdge,recipe,false,cancel).print;

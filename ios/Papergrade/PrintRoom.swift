@@ -2,7 +2,6 @@ import SwiftUI
 import UIKit
 
 private enum SavePhase { case idle, remembering, asking, developing, committing }
-private struct StripKey: Hashable { let filter: Int, grain: Int }
 
 struct PrintRoom: View {
     let negative: Negative
@@ -11,10 +10,7 @@ struct PrintRoom: View {
     let showNotice: (StudioNotice) -> Void
     @State private var review: PrintPreviewState
     @State private var kept: Negative
-    @State private var strip = [CGImage]()
-    @State private var stripKey: StripKey?
-    @State private var stripFailed = false
-    @State private var retryID = 0
+    @State private var strips: StripReviewState
     @State private var savePhase = SavePhase.idle
     @State private var saveTask: Task<Void,Never>?
     @State private var rememberFailed = false
@@ -25,9 +21,13 @@ struct PrintRoom: View {
     init(negative: Negative, origin: PrintVisit.Origin = .sheet, close: @escaping (Negative) -> Void, showNotice: @escaping (StudioNotice) -> Void) {
         self.negative = negative; self.origin = origin; self.close = close; self.showNotice = showNotice
         _review = State(initialValue: PrintPreviewState(recipe: negative.recipe)); _kept = State(initialValue: negative)
+        _strips = State(initialValue: StripReviewState(negativeID: negative.id, recipe: negative.recipe))
     }
     private var recipe: Recipe { review.recipe }
-    private var key: StripKey { StripKey(filter: recipe.filter, grain: recipe.grain) }
+    private var stripOutline: ProofWindow? {
+        guard let box = strips.outline, box.sourceWidth == negative.sourceWidth, box.sourceHeight == negative.sourceHeight else { return nil }
+        return box
+    }
     private var locked: Bool { savePhase != .idle }
     var body: some View {
         GeometryReader { g in
@@ -51,9 +51,20 @@ struct PrintRoom: View {
                         expand: { review.setExpanded(!review.expanded) }, swap: { review.toggleReference() }, retry: { review.retry() })
                     Rectangle().fill(Ink.graphite).frame(height: 1)
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text("相纸试条").font(.headline); Spacer()
-                            Text("同一底片 · 四种纸调").font(.caption).foregroundStyle(Ink.graphite)
+                        ViewThatFits(in: .horizontal) {
+                            HStack {
+                                Text("相纸试条").font(.headline).fixedSize()
+                                Spacer(minLength: 8)
+                                positionMenu.fixedSize()
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("相纸试条").font(.headline)
+                                positionMenu
+                            }
+                        }
+                        if strips.failed {
+                            Button("重试试条") { strips.retry() }
+                                .font(.subheadline).frame(minHeight: 44).disabled(locked)
                         }
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: typeSize.isAccessibilitySize ? 2 : 4), spacing: 9) {
                             ForEach(Recipe.papers.indices, id: \.self) { paper in testChip(paper) }
@@ -100,18 +111,23 @@ struct PrintRoom: View {
                 if !review.accept(result, for: target) { review.reject(target) }
             } catch { if !Task.isCancelled { review.reject(target) } }
         }
-        .task(id: "\(key.filter):\(key.grain):\(retryID)") {
-            let target = key
-            stripFailed = false
+        .task(id: strips.request) {
+            let target = strips.request
+            guard strips.waiting else { return }
             do {
-                let result = try await NegativeArchive.shared.testStrip(negative.id, filter: target.filter, grain: target.grain)
-                try Task.checkCancellation(); guard key == target else { return }
-                strip = result; stripKey = target
-            } catch { if !Task.isCancelled && key == target { stripFailed = true; stripKey = nil; strip = [] } }
+                // Debounce quick Menu/filter changes; only the latest key may
+                // present any tile or its frame, independently of the full proof.
+                try await Task.sleep(nanoseconds: 40_000_000)
+                let result = try await NegativeArchive.shared.testStrip(target.negativeID, filter: target.filter,
+                    grain: target.grain, position: target.position)
+                try Task.checkCancellation()
+                if !strips.accept(result, for: target) { strips.reject(target) }
+            } catch { if !Task.isCancelled { strips.reject(target) } }
         }
         .onChange(of: scene) { if $0 == .background && (savePhase == .asking || savePhase == .developing) { saveTask?.cancel() } }
         .onDisappear {
             review.setExpanded(false)
+            strips.close()
             if savePhase != .committing { saveTask?.cancel() }
         }
     }
@@ -120,14 +136,15 @@ struct PrintRoom: View {
         ZStack {
             Rectangle().fill(Ink.panel)
             if let image = review.visible {
-                Image(decorative: image, scale: 1).resizable().scaledToFit().padding(6)
+                ProofFittedImage(image: image, outline: stripOutline).padding(6)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(review.usingReference ? "底片灰阶参考，同尺寸，不可保存" : "黑白印相预览，\(recipe.label)")
+                    .accessibilityValue("试条位置，\(strips.position.title)，预览始终为整张")
             } else if review.failed {
                 VStack(spacing: 8) {
                     Text(review.expanded ? "阶调校样暂时不可用" : "这张底片暂时不能显影").font(.subheadline)
                     if !review.expanded {
-                        Button("重试显影") { review.retry(); retryID += 1 }.frame(minHeight: 44)
+                        Button("重试显影") { review.retry() }.frame(minHeight: 44)
                     }
                 }.foregroundStyle(Ink.paper)
             } else {
@@ -135,19 +152,19 @@ struct PrintRoom: View {
             }
         }
     }
+    private var positionMenu: some View {
+        StripPositionMenu(position: strips.position) { if !locked { strips.choose($0) } }
+            .disabled(locked)
+    }
     private func testChip(_ index: Int) -> some View {
         let chosen = recipe.paper == index
         return Button { choose(\.paper, index) } label: {
             VStack(spacing: 4) {
                 ZStack {
                     Rectangle().fill(Ink.panel)
-                    if stripKey == key && strip.indices.contains(index) {
-                        // Same centered cut of this real exposure in every tile; full frame above.
-                        GeometryReader { g in
-                            Image(decorative: strip[index], scale: 1).resizable().scaledToFill()
-                                .frame(width: g.size.width, height: g.size.height).clipped()
-                        }
-                    } else if stripFailed { Image(systemName: "photo").foregroundStyle(Ink.paper) }
+                    if let batch = strips.batch, batch.tiles.indices.contains(index) {
+                        ProofFittedImage(image: batch.tiles[index])
+                    } else if strips.failed { Image(systemName: "photo").foregroundStyle(Ink.paper) }
                     else { ProgressView().tint(Ink.paper) }
                 }.aspectRatio(1.32, contentMode: .fit)
                 HStack(spacing: 4) {
@@ -156,11 +173,12 @@ struct PrintRoom: View {
                 }.frame(minHeight: 28)
             }.padding(3).overlay(Rectangle().strokeBorder(chosen ? Ink.darkRed : Ink.rule, lineWidth: chosen ? 2 : 1)).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(locked)
-            .accessibilityLabel("相纸试条，\(Recipe.papers[index])").accessibilityAddTraits(chosen ? .isSelected : [])
+            .accessibilityLabel("相纸试条，\(Recipe.papers[index])，\(strips.position.title)").accessibilityAddTraits(chosen ? .isSelected : [])
     }
     private func choose(_ field: WritableKeyPath<Recipe, Int>, _ index: Int) {
         guard !locked else { return }
-        var next = recipe; next[keyPath: field] = index; review.choose(next)
+        var next = recipe; next[keyPath: field] = index
+        review.choose(next); strips.configure(next)
     }
     private var stageDescription: String {
         switch savePhase {
