@@ -10,7 +10,7 @@
 ## 真实使用放行表
 至少一台有真摄像头的 iPhone 和两台不同 Android 厂牌、含一台低内存中端机。记录 OS/镜头/曝光尺寸、版本 SHA、通过/失败与恢复步骤；不收集用户私人照片。
 - 冷启动，拒绝相机，仍能打开已有底片；在设置里改为允许，回来能拍。系统撤销时不死循环。无相机时不能把静态画面伪装成取景器。
-- 真实后置主摄（当前版本不提供前置自拍），横竖、仰拍、低照、背光与高反光物体，人物及高反差几何边界；验证最后看到的构图不是无提示的裁切。手动/自动旋转、打断/回前台，多次快门不会重复或丢失。
+- 真实后置主摄，以及仅有前摄的 Android 设备上的已标注回退模式（没有前后切换按钮；iPhone 仅后摄），横竖、仰拍、低照、背光与高反光物体，人物及高反差几何边界；验证最后看到的构图不是无提示的裁切。手动/自动旋转、打断/回前台，多次快门不会重复或丢失。
 - 拍 20 张，切后台/强退后重开，仍有正确数量和方向。改变相纸与镜片，原 JPEG 内容不变；四张试条是当前曝光，不是通用样片；不同输出开成四种相纸辨识度足够但灰阶没有断带。
 - 两个平台只写相册（不要求读取整库、麦克风、定位或账号）。拒绝相册/剩余空间不足，底片仍可重试；公共导出必须真实存在、方向正确且不带 GPS。删应用底片后，已经导出的照片仍在系统相册。
 - 实机计时：记录冷启动到首帧、快门到持久化、1200 万像素到导出、预览掉帧与发热，至少 30 次取 p50/p95；目标为首帧 p95 < 2s，快门落盘 p95 < 2s，交互不因处理图片卡住超过 100ms。指标是目标，不是测量结果。
@@ -23,3 +23,5 @@
 Android CI 还按[官方 16 KB 页规范](https://developer.android.com/guide/practices/page-sizes)检查 release APK 的 zip 边界和包内 64 位共享库的 PT_LOAD 对齐值；这是包结构检查，不可代替实际 16 KB 页设备试机。
 
 为避免“能构建”却不能归档，`scripts/stage-android.sh` 生成并检查未签名 [Android App Bundle](https://developer.android.com/guide/app-bundle)；`scripts/stage-ios.sh /absolute/new/Papergrade.xcarchive` 归档未签名 iPhone 应用。标准 CI 只验证这些结构、不会上传商店、不会提供误导性的“安装包”。实际交付签名需独立审批。
+
+Apple 隐私清单对取景帧和快门的应用内经过时间计时声明[用途 35F9.1](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype)。App 不上传这些时钟值。构建后检查归档内的声明；此声明不是收集用户数据的许可。

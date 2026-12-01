@@ -15,7 +15,7 @@ final class FinderSurface extends SurfaceView implements SurfaceHolder.Callback 
     interface Focus { void at(float sourceX,float sourceY,int sourceW,int sourceH); }
     private volatile Focus focus;
     private volatile long active;
-    private volatile Recipe expected;
+    private volatile FinderLease.Look expected;
     private volatile boolean available;
     private volatile Mapping drawn;
     private volatile long markTime;
@@ -44,7 +44,7 @@ final class FinderSurface extends SurfaceView implements SurfaceHolder.Callback 
         markPaint.setStrokeWidth(Math.max(2,getResources().getDisplayMetrics().density));
     }
     void begin(long generation,Focus listener){active=generation;focus=listener;drawn=null;}
-    void expect(Recipe r){expected=r;}
+    void expect(FinderLease.Look look){expected=look;}
     void end(){active=-1;expected=null;focus=null;drawn=null;}
     @Override public void surfaceCreated(SurfaceHolder holder){available=true;}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h){}
@@ -67,8 +67,10 @@ final class FinderSurface extends SurfaceView implements SurfaceHolder.Callback 
     }
     /** ImageProxy.RGBA_8888 is explicitly R,G,B,A in increasing byte indices; never reinterpret
      * the backing bytes as Android ARGB ints. Respect crop rectangle, both strides and position. */
-    boolean drawFrame(ImageProxy image,Recipe recipe,long generation) {
-        if(!available || active!=generation || expected!=recipe || !getHolder().getSurface().isValid()) return false;
+    boolean drawFrame(ImageProxy image,FinderLease.Look look) {
+        long generation=look.generation;
+        if(!available || active!=generation || expected!=look || !getHolder().getSurface().isValid()) return false;
+        Recipe recipe=look.recipe;
         Rect crop=new Rect(image.getCropRect());
         if(crop.isEmpty()) return false;
         Upright map=new Upright(crop.width(),crop.height(),Upright.fromClockwise(image.getImageInfo().getRotationDegrees()));
@@ -99,14 +101,14 @@ final class FinderSurface extends SurfaceView implements SurfaceHolder.Callback 
                 pixels[at++]=0xff000000|v*0x010101;
             }
         }
-        if(active!=generation || expected!=recipe || !available) return false;
+        if(active!=generation || expected!=look || !available) return false;
         bitmap.setPixels(pixels,0,w,0,0,w,h);
         Canvas c=null;
         try {
             c=getHolder().lockCanvas();
             if(c==null) return false;
             c.drawColor(0xff101010);
-            if(active!=generation || expected!=recipe || !available) return false;
+            if(active!=generation || expected!=look || !available) return false;
             float s=Math.min((float)c.getWidth()/map.w,(float)c.getHeight()/map.h);
             float ww=s*map.w,hh=s*map.h,l=(c.getWidth()-ww)/2,t=(c.getHeight()-hh)/2;
             RectF dst=new RectF(l,t,l+ww,t+hh);

@@ -25,6 +25,8 @@ elif mode=='apple':
     assert {k for k in cfg if k.endswith('UsageDescription')}=={'NSCameraUsageDescription','NSPhotoLibraryAddUsageDescription'},'unexpected permission purpose'
     privacy=plistlib.loads((app/'PrivacyInfo.xcprivacy').read_bytes())
     assert privacy.get('NSPrivacyTracking') is False and privacy.get('NSPrivacyCollectedDataTypes')==[]
+    reasons=privacy.get('NSPrivacyAccessedAPITypes')
+    assert reasons==[{'NSPrivacyAccessedAPIType':'NSPrivacyAccessedAPICategorySystemBootTime','NSPrivacyAccessedAPITypeReasons':['35F9.1']}], 'unexpected required-reason API declaration'
     assert not list(app.rglob('negative.jpg')) and not list(app.rglob('coffee.png'))
     print('Apple: built app includes source privacy manifest and camera / add-only usage purposes.')
 else: raise SystemExit('usage: audit-package.py {android RELEASE_BUILD_DIR|apple APP_BUNDLE}')

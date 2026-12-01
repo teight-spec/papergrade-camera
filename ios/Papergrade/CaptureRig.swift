@@ -7,6 +7,30 @@ enum CameraMode: Equatable {
     case off, opening, requesting, blocked, restricted, noCamera, ready, shooting, interrupted, failed(String)
 }
 
+extension UIInterfaceOrientation {
+    var papergradeVideo: AVCaptureVideoOrientation? {
+        switch self {
+        case .portrait: return .portrait
+        case .portraitUpsideDown: return .portraitUpsideDown
+        case .landscapeLeft: return .landscapeLeft
+        case .landscapeRight: return .landscapeRight
+        default: return nil
+        }
+    }
+}
+
+extension AVCaptureVideoOrientation {
+    var papergradeTurn: FinderTurn? {
+        switch self {
+        case .landscapeRight: return .natural
+        case .portrait: return .clockwise
+        case .landscapeLeft: return .half
+        case .portraitUpsideDown: return .counterclockwise
+        @unknown default: return nil
+        }
+    }
+}
+
 private struct FinderLook {
     let recipe: Recipe
     let seed: UInt32
@@ -14,6 +38,8 @@ private struct FinderLook {
     var revision: UInt64
     var open: Bool
     var orientation: AVCaptureVideoOrientation
+    var output: ObjectIdentifier? = nil
+    var meters: FinderMeterBasis? = nil
 }
 
 private final class LookGate {
@@ -21,13 +47,23 @@ private final class LookGate {
     private var value = FinderLook(recipe: Recipe(), seed: 0, film: PapergradeFilm(paper: 0, filter: 0, grain: 0, seed: 0),
                                    revision: 0, open: false, orientation: .portrait)
     func get() -> FinderLook { lock.lock(); defer { lock.unlock() }; return value }
-    func invalidate() { lock.lock(); defer { lock.unlock() }; value.revision &+= 1 }
+    func invalidate() { lock.lock(); defer { lock.unlock() }; value.revision &+= 1; value.meters = nil }
+    func publishGeometry(_ basis: FinderMeterBasis?, revision: UInt64) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard value.revision == revision else { return false }
+        value.meters = basis
+        return true
+    }
+    func fromOutput(_ output: AVCaptureVideoDataOutput?) {
+        lock.lock(); defer { lock.unlock() }
+        value.output = output.map { ObjectIdentifier($0) }; value.meters = nil; value.revision &+= 1
+    }
     func update(recipe: Recipe? = nil, seed: UInt32? = nil, open: Bool? = nil, orientation: AVCaptureVideoOrientation? = nil) {
         lock.lock(); defer { lock.unlock() }
         let r = recipe ?? value.recipe, s = seed ?? value.seed, o = open ?? value.open, a = orientation ?? value.orientation
         guard r != value.recipe || s != value.seed || o != value.open || a != value.orientation else { return }
         value = FinderLook(recipe: r, seed: s, film: PapergradeFilm(paper: r.paper, filter: r.filter, grain: r.grain, seed: s),
-                           revision: value.revision &+ 1, open: o, orientation: a)
+                           revision: value.revision &+ 1, open: o, orientation: a, output: value.output)
     }
 }
 
@@ -94,12 +130,12 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
             return minor > 0 ? Double(major)/Double(minor) : nil
         }
         let bias = d.exposureTargetBias
-        let centerFocus = d.isFocusPointOfInterestSupported && d.isFocusModeSupported(.continuousAutoFocus)
-        let centerAE = d.isExposurePointOfInterestSupported && d.isExposureModeSupported(.continuousAutoExposure)
+        let supportsMeter = d.position == .back && d.deviceType == .builtInWideAngleCamera &&
+            (focusMode(d, tapped: true) != nil || exposureMode(d) != nil)
         DispatchQueue.main.async {
             self.stillAspect = aspect
             self.evValues = stops.count > 1 ? stops : []; self.exposureBias = bias
-            self.canCenter = centerFocus || centerAE
+            self.canCenter = supportsMeter
         }
     }
     // Values are read from the current sensor. No image-space exposure compensation.
@@ -135,21 +171,75 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
             }
         }
     }
-    func centerMeter() {
-        guard mode == .ready, canCenter, !applyingBias else { return }
+    private func focusMode(_ device: AVCaptureDevice, tapped: Bool) -> AVCaptureDevice.FocusMode? {
+        guard device.isFocusPointOfInterestSupported else { return nil }
+        if tapped && device.isFocusModeSupported(.autoFocus) { return .autoFocus }
+        if device.isFocusModeSupported(.continuousAutoFocus) { return .continuousAutoFocus }
+        return device.isFocusModeSupported(.autoFocus) ? .autoFocus : nil
+    }
+
+    private func exposureMode(_ device: AVCaptureDevice) -> AVCaptureDevice.ExposureMode? {
+        guard device.isExposurePointOfInterestSupported else { return nil }
+        if device.isExposureModeSupported(.continuousAutoExposure) { return .continuousAutoExposure }
+        return device.isExposureModeSupported(.autoExpose) ? .autoExpose : nil
+    }
+
+    func centerMeter() { meter(at: nil, interface: nil) }
+
+    func tapMeter(_ tap: FinderTap, interface: UIInterfaceOrientation) { meter(at: tap, interface: interface) }
+
+    private func meter(at tap: FinderTap?, interface: UIInterfaceOrientation?) {
+        let look = gate.get()
+        guard presenting, mode == .ready, canCenter, !applyingBias, look.open,
+              let stamp = feed.stamp, stamp.revision == look.revision, stamp.isFresh() else { return }
+        if let tap {
+            guard interface?.papergradeVideo == look.orientation, feed.matches(tap),
+                  tap.basis.geometry.turn == look.orientation.papergradeTurn else { return }
+        }
         sessionQ.async {
-            guard self.wanted, self.session.isRunning, self.pending == nil, self.biasTicket == nil, let d = self.device else { return }
+            func current() -> Bool {
+                let actual = self.gate.get()
+                return actual.open && actual.revision == look.revision && actual.output == look.output &&
+                    self.wanted && self.session.isRunning && !self.session.isInterrupted &&
+                    self.pending == nil && self.biasTicket == nil && stamp.isFresh() &&
+                    (tap.map { $0.stamp.isFresh() && actual.meters == $0.basis } ?? true)
+            }
+            guard current(), let d = self.device, d.position == .back, d.deviceType == .builtInWideAngleCamera else { return }
+            let focus = self.focusMode(d, tapped: tap != nil), exposure = self.exposureMode(d)
+            guard focus != nil || exposure != nil else { return }
+
+            let point: CGPoint
+            if let tap {
+                guard let output = self.video, ObjectIdentifier(output) == tap.basis.output,
+                      let c = output.connection(with: .video), c.isActive, c.isEnabled,
+                      c.videoOrientation == .landscapeRight, !c.isVideoMirrored,
+                      !c.isVideoStabilizationSupported || c.activeVideoStabilizationMode == .off,
+                      let patch = tap.basis.geometry.region(at: tap.unit),
+                      let sensor = FinderGeometry.calibratedPoint(output: patch,
+                        toSensor: { output.metadataOutputRectConverted(fromOutputRect: $0) },
+                        toOutput: { output.outputRectConverted(fromMetadataOutputRect: $0) }) else { return }
+                point = sensor
+            } else { point = CGPoint(x: 0.5, y: 0.5) }
+
             do {
                 try d.lockForConfiguration(); defer { d.unlockForConfiguration() }
-                let center = CGPoint(x: 0.5, y: 0.5)
-                let focus = d.isFocusPointOfInterestSupported && d.isFocusModeSupported(.continuousAutoFocus)
-                let light = d.isExposurePointOfInterestSupported && d.isExposureModeSupported(.continuousAutoExposure)
-                if focus { d.focusPointOfInterest = center; d.focusMode = .continuousAutoFocus }
-                if light { d.exposurePointOfInterest = center; d.exposureMode = .continuousAutoExposure }
-                let note = focus && light ? "已请求中央连续对焦与测光。" : focus ? "已请求中央连续对焦。" : "已请求中央连续测光。"
-                DispatchQueue.main.async { self.meterNote = note }
+                guard current() else { return }
+                if let focus { d.focusPointOfInterest = point; d.focusMode = focus }
+                if let exposure { d.exposurePointOfInterest = point; d.exposureMode = exposure }
+                DispatchQueue.main.async {
+                    let latest = self.gate.get()
+                    guard self.mode == .ready, latest.revision == look.revision else { return }
+                    if let tap {
+                        if latest.meters == tap.basis { self.feed.showMark(for: tap) }
+                    } else {
+                        self.meterNote = focus != nil && exposure != nil ? "已请求中央对焦与测光。" :
+                            focus != nil ? "已请求中央对焦。" : "已请求中央测光。"
+                    }
+                }
             } catch {
-                DispatchQueue.main.async { self.meterNote = "相机未接受中央测光或对焦请求。" }
+                DispatchQueue.main.async {
+                    if self.gate.get().revision == look.revision { self.meterNote = "相机未接受对焦或测光请求。" }
+                }
             }
         }
     }
@@ -178,15 +268,7 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
         gate.update(recipe: recipe); feed.clear()
     }
     func interface(_ orientation: UIInterfaceOrientation) {
-        let new: AVCaptureVideoOrientation
-        switch orientation {
-        case .portrait: new = .portrait
-        case .portraitUpsideDown: new = .portraitUpsideDown
-        case .landscapeLeft: new = .landscapeLeft
-        case .landscapeRight: new = .landscapeRight
-        default: return
-        }
-        guard gate.get().orientation != new else { return }
+        guard let new = orientation.papergradeVideo, gate.get().orientation != new else { return }
         gate.update(orientation: new); feed.clear()
         sessionQ.async { self.selectedOrientation = new; self.applyOrientation() }
     }
@@ -202,7 +284,7 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
                 if force && self.pending == nil {
                     if self.session.isRunning { self.session.stopRunning() }
                     self.video?.setSampleBufferDelegate(nil, queue: nil); self.video = nil; self.photos = nil
-                    self.gate.invalidate()
+                    self.gate.fromOutput(nil)
                 }
                 self.ensureRunning()
             }
@@ -277,15 +359,20 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
             video = frames; photos = still
             applyOrientation()
             session.commitConfiguration()
+            gate.fromOutput(frames)
         } catch {
             for output in session.outputs { session.removeOutput(output) }
             for input in session.inputs { session.removeInput(input) }
-            photos = nil; video = nil; session.commitConfiguration(); throw error
+            photos = nil; video = nil; gate.fromOutput(nil); session.commitConfiguration(); throw error
         }
     }
     private func applyOrientation() {
-        for c in [video?.connection(with: .video), photos?.connection(with: .video)].compactMap({ $0 }) {
-            if c.isVideoOrientationSupported { c.videoOrientation = selectedOrientation }
+        // The analysis output stays unrotated even during a 180° interface change.
+        // This prevents pre-rotation samples from being labeled with the new orientation.
+        for (connection, target) in [(video?.connection(with: .video), AVCaptureVideoOrientation.landscapeRight),
+                                     (photos?.connection(with: .video), selectedOrientation)] {
+            guard let c = connection else { continue }
+            if c.isVideoOrientationSupported && c.videoOrientation != target { c.videoOrientation = target }
             if c.isVideoMirroringSupported { c.automaticallyAdjustsVideoMirroring = false; c.isVideoMirrored = false }
             if c.isVideoStabilizationSupported { c.preferredVideoStabilizationMode = .off }
         }
@@ -302,7 +389,8 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
             clearMeterCommand()
             finishShot(.failure(StudioError.interrupted))
             if session.isRunning { session.stopRunning() }
-            video?.setSampleBufferDelegate(nil, queue: nil); video = nil; photos = nil
+            video?.setSampleBufferDelegate(nil, queue: nil); video = nil; photos = nil; gate.fromOutput(nil)
+            DispatchQueue.main.async { self.feed.clear() }
             if wanted { phase(.failed("相机服务已中断。请重新打开取景器。")) }
         }
     }
@@ -365,22 +453,49 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
         let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
         if time.isFinite && time >= lastPTS && time-lastPTS < 1.0/12.0 { return }
         lastPTS = time
-        let look = gate.get()
-        guard look.open, connection.videoOrientation == look.orientation,
+        let look = gate.get(), outputID = ObjectIdentifier(output)
+        guard look.open, look.output == outputID, let turn = look.orientation.papergradeTurn,
+              connection.videoOrientation == .landscapeRight, !connection.isVideoMirrored,
               let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
         let w = CVPixelBufferGetWidth(pixels), h = CVPixelBufferGetHeight(pixels)
-        let portrait = look.orientation == .portrait || look.orientation == .portraitUpsideDown
-        guard w == h || (h > w) == portrait else { return } // A buffered frame from the previous rotation.
+        guard w >= h, h >= 2 else { return }
         autoreleasepool {
             let src = CIImage(cvPixelBuffer: pixels)
-            let k = min(1, 576 / max(src.extent.width, src.extent.height))
-            let reduced = src.transformed(by: CGAffineTransform(scaleX: k, y: k))
-            let rect = CGRect(x: 0, y: 0, width: floor(reduced.extent.width), height: floor(reduced.extent.height))
-            guard let rgb = ci.createCGImage(reduced, from: rect, format: .RGBA8, colorSpace: Darkroom.sRGB),
-                  let image = try? Darkroom.positive(rgb, film: look.film),
-                  gate.get().revision == look.revision else { return }
+            let encoded = CGSize(width: w, height: h), extent = CGRect(origin: .zero, size: encoded)
+            let inputExtent = src.extent
+            let aligned = inputExtent == extent
+            var aperture = CGRect(origin: .zero, size: inputExtent.size)
+            var verified = false
+            if aligned, let desc = CMSampleBufferGetFormatDescription(sample) {
+                let dims = CMVideoFormatDescriptionGetDimensions(desc)
+                let clean = CMVideoFormatDescriptionGetCleanAperture(desc, originIsAtTopLeft: true)
+                let presentation = CMVideoFormatDescriptionGetPresentationDimensions(desc, usePixelAspectRatio: true, useCleanAperture: false)
+                // No guessed offset for a format whose advertised encoded pixels disagree
+                // with the delivered buffer, or whose presentation has non-square pixels.
+                if dims.width == Int32(w), dims.height == Int32(h), extent.contains(clean), clean.width >= 2, clean.height >= 2,
+                   abs(presentation.width - encoded.width) < 0.01, abs(presentation.height - encoded.height) < 0.01 {
+                    aperture = clean; verified = true
+                }
+            }
+            guard let geometry = FinderGeometry(encoded: inputExtent.size, aperture: aperture, turn: turn) else {
+                _ = gate.publishGeometry(nil, revision: look.revision); return
+            }
+            // A new differing raw geometry invalidates a previous tap immediately, not just
+            // after the photo processing queue makes the newly resized image visible.
+            let sampleBasis = verified ? FinderMeterBasis(geometry: geometry, output: outputID) : nil
+            guard gate.publishGeometry(sampleBasis, revision: look.revision) else { return }
+            // If Core Image reports a different extent, preserve an honest finder but don't meter
+            // against guessed coordinates.
+            let localImage = aligned ? src : src.transformed(by: CGAffineTransform(translationX: -inputExtent.minX, y: -inputExtent.minY))
+            guard let rgb = ci.createCGImage(geometry.raster(localImage), from: CGRect(origin: .zero, size: geometry.bitmap),
+                                             format: .RGBA8, colorSpace: Darkroom.sRGB),
+                  let image = try? Darkroom.positive(rgb, film: look.film) else {
+                _ = gate.publishGeometry(nil, revision: look.revision); return
+            }
             let stamp = FinderStamp(revision: look.revision, receivedAt: receivedAt)
-            if inbox.offer(FinderFrame(image: image, stamp: stamp)) {
+            let basis = CGSize(width: image.width, height: image.height) == geometry.bitmap ? sampleBasis : nil
+            guard gate.publishGeometry(basis, revision: look.revision) else { return }
+            if inbox.offer(FinderFrame(image: image, stamp: stamp, meter: basis)) {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, let frame = self.inbox.take() else { return }
                     let current = self.gate.get()

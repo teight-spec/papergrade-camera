@@ -14,13 +14,13 @@
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Windows 使用 `gradlew.bat`。测试包括：8 种 EXIF 排列及旋转后的分区读取、PNG 解码与 CRC、真实 Android JPEG/PNG/EXIF 编解码、发布与取消、删除本地底片不动成片，以及从实际启动界面进出印样。仪器测试只制作合成测试图（含测试 GPS 的私有 JPEG 用来验证清理），短暂写入属于测试的系统相册行，再自行清除；不代替实拍。
+Windows 使用 `gradlew.bat`。测试包括：无实时时间等待的取景期满、恢复和换绑验证，8 种 EXIF 排列及旋转后的分区读取、PNG 解码与 CRC、真实 Android JPEG/PNG/EXIF 编解码、发布与取消、删除本地底片不动成片，以及从实际启动界面进出印样。仪器测试只制作合成测试图（含测试 GPS 的私有 JPEG 用来验证清理），短暂写入属于测试的系统相册行，再自行清除；不代替实拍。
 
 固定版本来源：[CameraX 1.7.0](https://developer.android.com/jetpack/androidx/releases/camera#1.7.0)、[Activity 1.12.4](https://developer.android.com/jetpack/androidx/releases/activity#1.12.4)、[Core 1.17.0](https://developer.android.com/jetpack/androidx/releases/core#1.17.0)、[AGP 8.13.2 与 JDK / Gradle 兼容表](https://developer.android.com/build/releases/agp-8-13-0-release-notes)。POSIX / Windows 脚本及 Wrapper JAR 来自 [Gradle v8.13.0](https://github.com/gradle/gradle/tree/v8.13.0)，[许可证及上游告知](gradle/wrapper/legal/LICENSE.gradle.txt)。依 [Gradle 官方校验和](https://gradle.org/release-checksums/)，已核对 JAR SHA-256：`81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f`；`gradle-8.13-bin.zip` SHA-256：`20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78`。
 
 ## 拍摄与印放
 
-- 首拍默认为银盐 / 全色 / 无颗粒。圆形快门直接拍摄 CameraX 的质量优先 JPEG，不拿预览凑数。取景器以等位深 RGBA8888 背景呈现真实计算后的黑白帧，防止系统默认 RGB565 给灰阶带入偏色；尚未准备好、设备不允许或黑白分析中断时不会退回彩色。默认后镜头，无后镜头时可用前镜头（已标非镜像）。
+- 首拍默认为银盐 / 全色 / 无颗粒。圆形快门直接拍摄 CameraX 的质量优先 JPEG，不拿预览凑数。取景器以等位深 RGBA8888 背景呈现真实计算后的黑白帧，防止系统默认 RGB565 给灰阶带入偏色；尚未准备好、设备不允许或黑白分析中断时不会退回彩色。默认后镜头；没有后镜头时才用前镜头，在取景器标明「前置 · 非镜像」。iOS 版目前只使用后镜头。
 - 可直接切换四种相纸；「配方」切换色滤或颗粒。点按取景画面会将坐标透过实际的裁切、旋转和留边映射到对焦与测光点；是否支持由镜头报告。可用镜头另有真正的硬件 EV 加减，每步与器材一致，范围同时受设备与 ±1 EV 限制。相机确认补偿成功并给出新黑白画面以后才允许拍摄。重新打开镜头后以相机的当前曝光值为准。
 - 在「底片」打开一张，四张可点击的小试条都来自这张私有初拍。相纸改变明暗，滤镜改变各色物体之间的相对明度，颗粒有稳定的底片种子。印放会记住此片的最后配方，永不改写 JPEG。
 - 「保存成片」按底片方向输出**原像素尺寸的单通道 8 位无损 PNG**，到 `Pictures/Papergrade/`，不复制相机元数据或 GPS。系统相册确认发布后才报告成功。PNG 往往比 JPEG 更大；旋转过的大底片可能花数秒或更久。保存时按返回可取消，不会丢掉底片。重复保存会新建成片。
@@ -28,7 +28,7 @@ Windows 使用 `gradlew.bat`。测试包括：8 种 EXIF 排列及旋转后的�
 
 ## 内部约束
 
-- 流程使用单线程拍摄文件队列、独立串行取景、印放预览、发布工作线程。CameraX 丢旧帧；每次会话、配方和曝光生效均有新旧检查。纸面用仓库共用规格生成的 `PapergradeFilm`，不是只取亮度通道。
+- 流程使用单线程拍摄文件队列、独立串行取景、印放预览、发布工作线程。CameraX 丢旧帧；每次会话、配方、曝光补偿和显示方向均有新旧检查。已显示帧自收到起有效 1.5 秒；超时盖住旧画面、禁用快门，同一配方的新帧到达即恢复，不用重开。首次打开镜头仍保留 10 秒启动宽限。准备文件后下达拍摄前复核按快门时的原帧，过期不偷拍；底片日期仍取按下快门的时刻。纸面用仓库共用规格生成的 `PapergradeFilm`，不是只取亮度通道。
 - 私有负片在同一卷中以目录重命名发布。先写配方、JPEG 和完成标记；重启恢复已完成的底片、清理未拍完的临时项。没有易丢失的单一图库索引；原片与缩图分开。删除前再次确认。
 - 小图按解码采样率封顶；同一小色板计算大预览和四档试条。成片优先使用一个满足保守堆预算的解码缓存，大文件转为区域解码 + 像素分带 + PNG 流。无第二张全尺寸 ARGB 输出。MediaStore 的待发布行不会在写入期间公开，失败或取消会移除；重新启动只清理本应用已记录且仍未发布的行。[Android 共享媒体规范](https://developer.android.com/training/data-storage/shared/media)
 - 默认没有示例照片。界面支持系统大字、TalkBack 标签、横屏双栏、滚动控件、安全区域与返回键。无设备时仍可使用已有图库。Android 16 上不选择退出全面屏布局：系统栏和刘海留白取自 WindowInsets，横竖构图按当前窗口宽高决定。相机根页空闲时由系统处理预测性返回；印样和印放通过 AndroidX 处理应用内返回。

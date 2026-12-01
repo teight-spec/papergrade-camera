@@ -81,9 +81,12 @@ public final class NativeDarkroomTest {
         Context c=isolated();ExposureStore s=new ExposureStore(c);PrintPublisher publisher=new PrintPublisher(c);Uri uri=null;
         ContentResolver resolver=c.getContentResolver();Recipe original=new Recipe(0,0,0,452);
         try {
-            ExposureStore.Shot staged=s.stage(original);negative(staged.negative(),6);
+            long tappedAt=1680338465076L;
+            ExposureStore.Shot staged=s.stage(original,tappedAt);negative(staged.negative(),6);
             ExposureStore.Shot shot=s.commit(staged);assertFalse(staged.dir.exists());
-            assertEquals(shot.id,s.list().get(0).id);byte[] before=digest(shot.negative());
+            assertEquals(shot.id,s.list().get(0).id);
+            assertEquals("Persist the original tap time, not the file preparation time",tappedAt,s.read(shot.id).time);
+            byte[] before=digest(shot.negative());
             AtomicBoolean cancel=new AtomicBoolean();boolean aborted=false;
             try {publisher.save(shot,original,cancel::get,p->cancel.set(true));}
             catch(InterruptedIOException cancelled){aborted=true;} assertTrue(aborted);

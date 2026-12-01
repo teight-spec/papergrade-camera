@@ -1,6 +1,8 @@
 import Foundation
 import CoreGraphics
+import CoreImage
 import ImageIO
+import SwiftUI
 import UniformTypeIdentifiers
 #if os(iOS)
 import XCTest
@@ -166,6 +168,108 @@ private func runArchiveChecks() async throws {
     try fm.removeItem(at: printURL)
     print("PASS  true 5000×1600 input printed with a 4096-pixel long edge; ceil-safe 12,582,912-pixel bound")
 }
+private func runFinderGeometryChecks() throws {
+    let encoded = CGSize(width: 96, height: 64)
+    let aperture = CGRect(x: 12, y: 6, width: 64, height: 48)  // Asymmetric real crop, not the raster bounds.
+    let viewport = CGSize(width: 300, height: 300)
+    let input = try sourceJPEG(orientation: 1)
+    guard let source = CGImageSourceCreateWithData(input as CFData, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw StudioError.badSource }
+    let colors = try rgbBytes(image)
+    let turns: [(FinderTurn, (CGPoint) -> CGPoint)] = [
+        (.natural, { $0 }),
+        (.clockwise, { CGPoint(x: 1 - $0.y, y: $0.x) }),
+        (.half, { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }),
+        (.counterclockwise, { CGPoint(x: $0.y, y: 1 - $0.x) })
+    ]
+    let rawLandmarks = [
+        CGPoint(x: 0.20, y: 0.22), CGPoint(x: 0.74, y: 0.24),
+        CGPoint(x: 0.22, y: 0.78), CGPoint(x: 0.82, y: 0.74)
+    ]
+    // Model a real camera API's crop into a larger unrotated sensor aperture. The
+    // Swift map must use the API's calibration, not fake this via bitmap normalization.
+    func toSensor(_ r: CGRect) -> CGRect { CGRect(x: (r.minX + 52)/240, y: (r.minY + 37)/160, width: r.width/240, height: r.height/160) }
+    func toOutput(_ r: CGRect) -> CGRect { CGRect(x: r.minX*240 - 52, y: r.minY*160 - 37, width: r.width*240, height: r.height*160) }
+
+    for (turn, forward) in turns {
+        guard let g = FinderGeometry(encoded: encoded, aperture: aperture, turn: turn, maximumSide: 32),
+              let shown = FinderGeometry.fit(bitmap: g.bitmap, in: viewport),
+              let bitmap = CGContext(data: nil, width: Int(g.bitmap.width), height: Int(g.bitmap.height), bitsPerComponent: 8,
+                                     bytesPerRow: Int(g.bitmap.width)*4, space: Darkroom.sRGB,
+                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            throw CheckError.fail("could not create an oriented test raster")
+        }
+        // The production CI chain and independent CPU raster share the same affine.
+        // Core Image extent is testable even without a Metal device or software CI renderer.
+        let chain = g.raster(CIImage(cgImage: image))
+        try expect(chain.extent == CGRect(origin: .zero, size: g.bitmap), "Core Image bounds and tap viewport diverged")
+        bitmap.interpolationQuality = .none
+        bitmap.concatenate(g.rasterTransform)
+        bitmap.draw(image, in: CGRect(origin: .zero, size: encoded))
+        guard let rendered = bitmap.makeImage() else { throw CheckError.fail("failed to materialize a real rotated image") }
+        let samples = try rgbBytes(rendered)
+        let bar = shown.minX > 0 ? CGPoint(x: shown.minX/2, y: shown.midY) : CGPoint(x: shown.midX, y: shown.minY/2)
+        try expect(FinderGeometry.unitPoint(at: bar, in: shown) == nil, "letterbox accepted a focus tap")
+        try expect(FinderGeometry.unitPoint(at: CGPoint(x: shown.minX, y: shown.midY), in: shown) == nil, "outside image line accepted")
+        for raw in rawLandmarks {
+            let visible = forward(raw)
+            let touch = CGPoint(x: shown.minX + visible.x*shown.width, y: shown.minY + visible.y*shown.height)
+            guard let unit = FinderGeometry.unitPoint(at: touch, in: shown), let patch = g.region(at: unit),
+                  let sensor = FinderGeometry.calibratedPoint(output: patch, toSensor: toSensor, toOutput: toOutput) else {
+                throw CheckError.fail("true aspect-fit interior did not map")
+            }
+            let x = aperture.minX + raw.x*aperture.width, y = aperture.minY + raw.y*aperture.height
+            try expect(abs(patch.midX-x) < 0.0001 && abs(patch.midY-y) < 0.0001, "tap did not return to its delivered unrotated sample pixel")
+            try expect(abs(sensor.x-(x+52)/240) < 0.0001 && abs(sensor.y-(y+37)/160) < 0.0001, "tap skipped sensor calibration")
+            let rawOffset = (Int(y)*image.width + Int(x))*4
+            let renderX = Int(unit.x*CGFloat(rendered.width)), renderY = Int(unit.y*CGFloat(rendered.height))
+            let displayOffset = (renderY*rendered.width + renderX)*4
+            for channel in 0..<3 {
+                try expect(abs(Int(samples[displayOffset+channel])-Int(colors[rawOffset+channel])) <= 4,
+                           "Core Image orientation/crop disagrees with tap for an asymmetric landmark")
+            }
+            try expect(FinderGeometry.calibratedPoint(output: patch, toSensor: { _ in .zero }, toOutput: toOutput) == nil,
+                       "absent camera calibration was accepted")
+            try expect(FinderGeometry.calibratedPoint(output: patch, toSensor: toSensor, toOutput: { toOutput($0).offsetBy(dx: 3, dy: 0) }) == nil,
+                       "inconsistent camera calibration was accepted")
+        }
+    }
+    try expect(FinderGeometry(encoded: encoded, aperture: aperture.offsetBy(dx: 40, dy: 0), turn: .natural) == nil, "out-of-buffer aperture accepted")
+    try expect(FinderGeometry.fit(bitmap: CGSize(width: -96, height: 64), in: viewport) == nil, "invalid bitmap dimensions accepted")
+    print("PASS  four production render transforms match actual rotated raster pixels, asymmetric crop, aspect-fit bars and calibration rejection")
+}
+
+@MainActor private func runFinderTapGuards() throws {
+    let feed = FinderFeed()
+    guard let image = CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 8,
+                                space: Darkroom.sRGB, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage() else {
+        throw CheckError.fail("could not create metering frame")
+    }
+    let extent = CGRect(x: 0, y: 0, width: 2, height: 2)
+    let original = FinderGeometry(encoded: extent.size, aperture: extent, turn: .natural)!
+    let rotated = FinderGeometry(encoded: extent.size, aperture: extent, turn: .half)!
+    let basis = FinderMeterBasis(geometry: original, output: ObjectIdentifier(feed))
+    let stamp = FinderStamp(revision: 1, receivedAt: .now())
+    let tap = FinderTap(unit: CGPoint(x: 0.2, y: 0.3), viewport: extent.size, basis: basis, stamp: stamp)
+    _ = feed.deliver(FinderFrame(image: image, stamp: stamp), revision: 1)
+    feed.showMark(for: tap)
+    try expect(feed.mark == nil, "unverified geometry produced a mark")
+    _ = feed.deliver(FinderFrame(image: image, stamp: stamp, meter: basis), revision: 1)
+    feed.showMark(for: tap)
+    try expect(feed.mark != nil, "a fresh matching image could not show metering feedback")
+    let fresh = FinderStamp(revision: 2, receivedAt: .now())
+    _ = feed.deliver(FinderFrame(image: image, stamp: fresh, meter: FinderMeterBasis(geometry: rotated, output: basis.output)), revision: 2)
+    feed.showMark(for: tap)
+    try expect(feed.mark == nil, "rotation restored stale feedback on a different image")
+    let expired = FinderTap(unit: tap.unit, viewport: tap.viewport, basis: basis,
+                            stamp: FinderStamp(revision: 1, receivedAt: .now() - .seconds(3)))
+    let again = FinderStamp(revision: 1, receivedAt: .now())
+    _ = feed.deliver(FinderFrame(image: image, stamp: again, meter: basis), revision: 1)
+    feed.showMark(for: expired)
+    try expect(feed.mark == nil, "an expired tap restored a dead focus mark")
+    print("PASS  finder metering feedback rejects unverified, rotated and expired frames")
+}
+
 @MainActor private func runFinderChecks() async throws {
     guard let image = CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 8,
                                 space: Darkroom.sRGB, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage() else {
@@ -193,10 +297,62 @@ private func runArchiveChecks() async throws {
     try expect(feed.image == nil && !feed.stalled && shutterReadiness.last == false, "explicit lifecycle reset must not be reported as a stall")
     print("PASS  live finder expires after silent frame loss; stale/superseded frames never enable shutter; recovery restores it")
 }
+// Deliberately huge intrinsic finder plus simple geometric chrome. Use the actual
+// CameraPortrait (ViewThatFits, insets, and layout), never another implementation.
+private struct CameraLayoutFixture: View {
+    var body: some View {
+        CameraPortrait(
+            heading: Color.white.frame(height: 58),
+            finder: Color(red: 0, green: 0, blue: 1).frame(idealHeight: 1900, maxHeight: .infinity),
+            station: VStack(spacing: 11) {
+                Color.gray.frame(height: 44) // EV row
+                Color.white.frame(height: 44) // Paper selector
+                Color.gray.frame(height: 1)
+                Circle().fill(Color(red: 0, green: 1, blue: 0)).frame(width: 76, height: 76).padding(.vertical, 2)
+            },
+            fallback: Color(red: 1, green: 0, blue: 0))
+            .background(Color.black)
+    }
+}
+
+@MainActor private func runCameraLayoutChecks() throws {
+    var finderRows = [Int]()
+    for (w, h) in [(390,742), (320,570), (320,300)] {
+        let renderer = ImageRenderer(content: CameraLayoutFixture().frame(width: CGFloat(w), height: CGFloat(h)))
+        renderer.scale = 1
+        guard let image = renderer.cgImage, image.width == w, image.height == h else {
+            throw CheckError.fail("could not render a \(w)×\(h) synthetic camera layout")
+        }
+        let pixels = try rgbBytes(image)
+        func channel(_ y: Int, _ component: Int) -> UInt8 { pixels[(y*w + w/2)*4 + component] }
+        let shutter = (0..<h).filter { channel($0, 1) > 165 && channel($0, 0) < 85 && channel($0, 2) < 85 }
+        let finder = (0..<h).filter { channel($0, 2) > 165 && channel($0, 0) < 85 && channel($0, 1) < 85 }
+        if h == 300 {
+            try expect(shutter.isEmpty && finder.isEmpty && channel(h/2, 0) > 165 && channel(h/2, 1) < 85,
+                       "true constrained height must pick the scroll fallback, not clip fixed controls")
+            continue
+        }
+        guard let last = shutter.last else { throw CheckError.fail("normal \(w)×\(h) viewport lost the shutter") }
+        let inset = h - 1 - last
+        try expect((8...22).contains(inset), "\(w)×\(h) shutter bottom inset was \(inset) pt, expected 8–22")
+        try expect((74...76).contains(shutter.count), "\(w)×\(h) shutter is clipped; only \(shutter.count) rows")
+        try expect(finder.count >= 104, "\(w)×\(h) did not allocate a usable finder")
+        finderRows.append(finder.count)
+    }
+    try expect(finderRows.count == 2 && abs(finderRows[0] - finderRows[1] - (742 - 570)) <= 2,
+               "the extra vertical space should go to the finder, not below the shutter")
+    print("PASS  SwiftUI portrait shutter stays fully visible 8–22pt from bottom at both normal sizes; short viewport uses fallback")
+}
+
 #if os(iOS)
 final class ArchiveIntegrationTests: XCTestCase {
     func testDurableNonDestructiveCameraPrintPipeline() async throws { try await runArchiveChecks() }
+    func testPortraitShutterStaysPinnedAndUnclipped() async throws { try await runCameraLayoutChecks() }
     func testFinderExpiresAndRecoversWithoutSessionInterruption() async throws { try await runFinderChecks() }
+    func testFinderMapsOnlyCurrentAspectFitImageToCameraPixels() async throws {
+        try runFinderGeometryChecks()
+        try await runFinderTapGuards()
+    }
 
     func testCommitsOneGeneratedPrintWithAddOnlyPhotos() async throws {
         #if targetEnvironment(simulator)
@@ -269,6 +425,9 @@ final class ArchiveIntegrationTests: XCTestCase {
     static func main() async throws {
         try await runArchiveChecks()
         try await runFinderChecks()
+        try runFinderGeometryChecks()
+        try runFinderTapGuards()
+        try runCameraLayoutChecks()
     }
 }
 #endif

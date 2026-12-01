@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct CameraScreen: View {
     @ObservedObject var rig: CaptureRig
@@ -9,31 +10,48 @@ struct CameraScreen: View {
 
     var body: some View {
         GeometryReader { g in
-            if g.size.width > g.size.height && !typeSize.isAccessibilitySize {
+            if typeSize.isAccessibilitySize {
+                scrolling(in: g.size)
+            } else if g.size.width > g.size.height {
                 HStack(spacing: 18) {
                     finder.frame(maxWidth: .infinity, maxHeight: .infinity)
-                    ScrollView { VStack(alignment: .leading, spacing: 9) { heading; station } }
-                        .frame(width: min(315, g.size.width*0.43))
+                    ViewThatFits(in: .vertical) {
+                        landscapeControls
+                        ScrollView { landscapeControls }
+                    }.frame(width: min(315, g.size.width*0.43))
                 }.padding(14)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 15) {
-                        heading
-                        finder.frame(height: max(205, g.size.height - (typeSize.isAccessibilitySize ? 365 : 281)))
-                        station
-                    }.padding(.horizontal, 18).padding(.vertical, 10).frame(maxWidth: 840)
-                        .frame(maxWidth: .infinity)
-                }
+                CameraPortrait(heading: heading, finder: finder, station: station, fallback: scrolling(in: g.size))
             }
         }
     }
+
+    private var landscapeControls: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            heading; station
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func scrolling(in viewport: CGSize) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                heading
+                finder.frame(height: min(330, max(160, viewport.height*0.38)))
+                station
+            }.padding(.horizontal, 18).padding(.vertical, 10)
+                .frame(maxWidth: 840).frame(maxWidth: .infinity)
+        }
+    }
+
     private var heading: some View {
         Masthead(title: "照相机")
     }
     private var finder: some View {
         ZStack {
             Color.black
-            FinderGlass(feed: rig.feed, mode: rig.mode, retry: { rig.setPresenting(true, force: true) })
+            FinderGlass(feed: rig.feed, mode: rig.mode, canMeter: meterEnabled,
+                        retry: { rig.setPresenting(true, force: true) }, center: rig.centerMeter,
+                        tapped: rig.tapMeter)
             if archiving {
                 VStack(spacing: 7) { ProgressView().tint(Ink.paper); Text("底片入册中").font(.subheadline) }
                     .padding(16).background(Ink.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 5))
@@ -90,7 +108,7 @@ struct CameraScreen: View {
                 Menu {
                     if rig.canCenter {
                         Button { rig.centerMeter() } label: { Label("重新以中央为准", systemImage: "scope") }
-                            .disabled(rig.mode != .ready || rig.applyingBias)
+                            .disabled(!meterEnabled)
                     }
                     Section("滤镜") { ForEach(Recipe.filters.indices, id: \.self) { i in
                         Button { recipe.filter = i } label: { if i == recipe.filter { Label(Recipe.filters[i], systemImage: "checkmark") } else { Text(Recipe.filters[i]) } }
@@ -113,20 +131,26 @@ struct CameraScreen: View {
         return value.formatted(.number.precision(.fractionLength(0...2)).sign(strategy: .always())) + " EV"
     }
     private var canShoot: Bool { rig.mode == .ready && rig.hasMatchingFrame && !rig.applyingBias && !archiving }
+    private var meterEnabled: Bool { canShoot && rig.canCenter }
 }
 
 private struct FinderGlass: View {
     @ObservedObject var feed: FinderFeed
     let mode: CameraMode
+    let canMeter: Bool
     let retry: () -> Void
+    let center: () -> Void
+    let tapped: (FinderTap, UIInterfaceOrientation) -> Void
     @State private var waited = false
     var body: some View {
         Group {
             switch mode {
             case .ready, .shooting:
                 if let image = feed.image {
-                    Image(decorative: image, scale: 1).resizable().scaledToFit()
-                        .accessibilityElement(children: .ignore).accessibilityLabel("实时黑白取景画面")
+                    if canMeter {
+                        liveImage(image)
+                            .accessibilityAction(named: Text("以中央对焦或测光"), center)
+                    } else { liveImage(image) }
                 } else if feed.stalled {
                     status("取景画面已暂停", "等待新的相机画面。", action: mode == .ready ? "重新取景" : nil, retry)
                 } else if waited {
@@ -153,6 +177,24 @@ private struct FinderGlass: View {
             if !Task.isCancelled { waited = true }
         }
     }
+    private func liveImage(_ image: CGImage) -> some View {
+        GeometryReader { g in
+            if let rect = FinderGeometry.fit(bitmap: CGSize(width: image.width, height: image.height), in: g.size) {
+                Image(decorative: image, scale: 1).resizable()
+                    .frame(width: rect.width, height: rect.height)
+                    .overlay {
+                        if canMeter, let basis = feed.meter, let stamp = feed.stamp {
+                            let selection = feed.mark.flatMap { $0.tap.viewport == g.size ? $0 : nil }
+                            FinderTouchPlane(mark: selection) { unit, orientation in
+                                tapped(FinderTap(unit: unit, viewport: g.size, basis: basis, stamp: stamp), orientation)
+                            }.accessibilityHidden(true)
+                        }
+                    }
+                    .position(x: rect.midX, y: rect.midY)
+            }
+        }.accessibilityElement(children: .ignore).accessibilityLabel("实时黑白取景画面")
+    }
+
     private func opening(_ t: String) -> some View {
         VStack(spacing: 10) { ProgressView().tint(Ink.secondary); Text(t).font(.caption).foregroundStyle(Ink.secondary) }
     }
@@ -164,6 +206,57 @@ private struct FinderGlass: View {
                 Text(detail).font(.subheadline).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
                 if let action { Button(action: work) { Label(action, systemImage: "arrow.up.forward").font(.subheadline.weight(.semibold)).frame(minHeight: 44) }.buttonStyle(.plain).foregroundStyle(Ink.paper) }
             }.frame(maxWidth: 430, alignment: .leading).padding(22).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+
+// This surface is exactly the bitmap's aspect-fit box, not the letterboxed finder.
+// Read the actual UIWindowScene at the tap/draw boundary, not accelerometer orientation.
+private struct FinderTouchPlane: UIViewRepresentable {
+    let mark: FinderMark?
+    let activate: (CGPoint, UIInterfaceOrientation) -> Void
+
+    func makeUIView(context: Context) -> Surface { Surface() }
+    func updateUIView(_ view: Surface, context: Context) {
+        view.activate = activate; view.mark = mark; view.drawMark()
+    }
+
+    final class Surface: UIView {
+        var activate: ((CGPoint, UIInterfaceOrientation) -> Void)?
+        var mark: FinderMark?
+        private let ring = CAShapeLayer()
+
+        init() {
+            super.init(frame: .zero)
+            backgroundColor = .clear
+            clipsToBounds = true
+            isAccessibilityElement = false
+            accessibilityElementsHidden = true
+            ring.fillColor = UIColor.clear.cgColor
+            ring.strokeColor = UIColor(Ink.vermilion).cgColor
+            ring.lineWidth = 2
+            layer.addSublayer(ring)
+            let press = UITapGestureRecognizer(target: self, action: #selector(tap(_:)))
+            press.cancelsTouchesInView = false
+            addGestureRecognizer(press)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func layoutSubviews() { super.layoutSubviews(); drawMark() }
+        override func didMoveToWindow() { super.didMoveToWindow(); drawMark() }
+
+        @objc private func tap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended, let orientation = window?.windowScene?.interfaceOrientation,
+                  let unit = FinderGeometry.unitPoint(at: recognizer.location(in: self), in: bounds) else { return }
+            activate?(unit, orientation)
+        }
+
+        func drawMark() {
+            guard let tap = mark?.tap, let turn = window?.windowScene?.interfaceOrientation.papergradeVideo?.papergradeTurn,
+                  turn == tap.basis.geometry.turn else { ring.isHidden = true; return }
+            let x = bounds.minX + tap.unit.x * bounds.width, y = bounds.minY + tap.unit.y * bounds.height
+            ring.path = UIBezierPath(ovalIn: CGRect(x: x - 13, y: y - 13, width: 26, height: 26)).cgPath
+            ring.isHidden = false
         }
     }
 }

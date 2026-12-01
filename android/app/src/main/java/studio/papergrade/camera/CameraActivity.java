@@ -104,7 +104,9 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         });
     }
     @Override protected void onResume(){super.onResume();resumed=true;if(screen==CAMERA)startOrExplain();}
-    @Override protected void onPause(){resumed=false;rig.stop();super.onPause();}
+    @Override protected void onPause(){
+        resumed=false;capturing=false;rig.stop();updateBackRouting();super.onPause();
+    }
     @Override protected void onDestroy(){
         if(cancelExport!=null)cancelExport.set(true);
         if(adapter!=null)adapter.active=false;
@@ -182,7 +184,11 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     }
     private void startOrExplain() {
         if(!resumed || screen!=CAMERA)return;
+        if(reflowAfterCapture){reflowAfterCapture=false;capturing=false;camera();return;}
+        // Retry/resume starts a new session, not a continuation of an older shutter callback.
+        capturing=false;stickyUntil=0;
         rig.stop();updateCameraControls();
+        cameraStatus.setText("纸阶  /  黑白取景");
         if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) {
             boolean blocked=prefs.getBoolean("blocked",false) && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA);
             overlay("打开取景器","只需相机权限。底片留在本机，成片由你决定是否保存到相册。",
@@ -201,6 +207,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         rig.start(finder,live,wide());
     }
     private void overlay(String title,String reason,String action,Runnable tap) {
+        finder.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         overlay.setVisibility(View.VISIBLE);overlay.removeAllViews();overlay.setBackgroundColor(0xff1b1c19);overlay.setClickable(true);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
         LinearLayout card=ui.col();ui.pad(card,18,5);card.setGravity(Gravity.CENTER);
@@ -211,28 +218,45 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     }
     @Override public void trouble(String text) {
         if(screen!=CAMERA || !alive() || !resumed)return;
+        capturing=false;
+        if(reflowAfterCapture){reflowAfterCapture=false;camera();return;}
         overlay("取景器已暂停",text,"重新打开",this::startOrExplain);
+        cameraStatus.setText("黑白取景已暂停");updateCameraControls();
+    }
+    @Override public void finderStalled() {
+        if(screen!=CAMERA || !alive() || !resumed)return;
+        overlay("黑白画面暂时停住","正在等待新画面；恢复后才能拍摄。","重新打开",this::startOrExplain);
+        if(!capturing && SystemClock.elapsedRealtime()>=stickyUntil)cameraStatus.setText("等待新的黑白画面");
         updateCameraControls();
     }
     @Override public void applied(boolean front) {
         if(screen!=CAMERA || !resumed || !alive())return;
         this.front=front;overlay.setVisibility(View.GONE);
-        updateCameraControls();
-        if(!capturing && SystemClock.elapsedRealtime()>=stickyUntil)
+        finder.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        updateCameraControls();showCurrentCameraLook();
+    }
+    private void showCurrentCameraLook(){
+        if(!capturing && SystemClock.elapsedRealtime()>=stickyUntil && rig.ready())
             cameraStatus.setText((front?"前置 · 非镜像":"黑白取景")+"   /   "+Recipe.FILTERS[live.filter]+" · "+Recipe.GRAINS[live.grain]);
+    }
+    private void cameraMessage(String text){
+        final long until=SystemClock.elapsedRealtime()+2600;
+        stickyUntil=until;cameraStatus.setText(text);
+        final int epoch=viewEpoch;
+        main.postDelayed(()->{if(on(epoch,CAMERA) && resumed && stickyUntil==until)showCurrentCameraLook();},2700);
     }
     private void updateCameraControls() {
         updateBackRouting();
         if(shutter==null)return;
-        ui.enabled(shutter,rig.ready() && !capturing && resumed);ui.enabled(settingsButton,!capturing);ui.enabled(contactButton,!capturing);
+        boolean canUseFrame=rig.ready() && !capturing && resumed;
+        ui.enabled(shutter,canUseFrame);ui.enabled(settingsButton,!capturing);ui.enabled(contactButton,!capturing);
         CameraRig.Bias bias=rig.bias();
         evGroup.setVisibility(bias==null?View.GONE:View.VISIBLE);
         if(bias!=null){
             if(!rig.changingExposure())evValue.setText("EV "+bias.value());
             else evValue.setText("EV …");
             evMinus.setContentDescription("降低曝光补偿，目前 "+evValue.getText());evPlus.setContentDescription("提高曝光补偿，目前 "+evValue.getText());
-            boolean enabled=!capturing && resumed && rig.ready();
-            ui.enabled(evMinus,enabled && bias.index>bias.low);ui.enabled(evPlus,enabled && bias.index<bias.high);
+            ui.enabled(evMinus,canUseFrame && bias.index>bias.low);ui.enabled(evPlus,canUseFrame && bias.index<bias.high);
         }
         for(int i=0;i<4;i++){
             Button b=cameraPapers[i];ui.style(b,i==live.paper,false);ui.enabled(b,!capturing);
@@ -244,7 +268,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     }
     @Override public void exposureResult(boolean ok){
         if(!alive() || screen!=CAMERA)return;
-        if(!ok){cameraStatus.setText("未能调整，已恢复之前的曝光。");stickyUntil=SystemClock.elapsedRealtime()+2000;}
+        if(!ok)cameraMessage("未能调整，已恢复之前的曝光。");
         updateCameraControls();
     }
     private void cameraOptions(){
@@ -276,20 +300,21 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         }
     }
     private void take() {
-        if(capturing || screen!=CAMERA || !rig.ready())return;
-        capturing=true;shutter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-        cameraStatus.setText("正在收好底片…");updateCameraControls();rig.take();
+        if(capturing || screen!=CAMERA || !resumed)return;
+        if(!rig.ready()){rig.refreshPreview();updateCameraControls();return;}
+        long tappedAt=System.currentTimeMillis();
+        capturing=true;rig.take(tappedAt);
+        if(!capturing)return; // A lease may expire exactly between the enabled control and tap.
+        shutter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        cameraStatus.setText("正在收好底片…");updateCameraControls();
     }
     @Override public void shutterResult(ExposureStore.Shot completed,String error) {
         capturing=false;
         if(!alive() || screen!=CAMERA)return;
         if(reflowAfterCapture){reflowAfterCapture=false;camera();}
-        if(error!=null){cameraStatus.setText(error);toast(error);updateCameraControls();return;}
-        stickyUntil=SystemClock.elapsedRealtime()+2600;
-        cameraStatus.setText("已收好一张底片  /  点「底片」印放");
+        if(error!=null){cameraMessage(error);toast(error);updateCameraControls();return;}
+        cameraMessage("已收好一张底片  /  点「底片」印放");
         live=live.reseed(seeds.nextInt());rig.setRecipe(live);updateCameraControls();
-        int token=viewEpoch;
-        main.postDelayed(()->{if(on(token,CAMERA) && resumed && !capturing && rig.ready())applied(front);},2700);
     }
     private void sheet() {
         startPage(SHEET,true);

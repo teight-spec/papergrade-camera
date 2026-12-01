@@ -44,12 +44,12 @@ final class ExposureStore {
             }
         }
     }
-    Shot stage(Recipe recipe) throws IOException {
+    Shot stage(Recipe recipe,long tappedAt) throws IOException {
         init();
         String id=UUID.randomUUID().toString();
         File dir=new File(root,".writing-"+id);
         if(!dir.mkdir()) throw new IOException("无法准备底片");
-        Shot s=new Shot(id,dir,System.currentTimeMillis(),recipe);
+        Shot s=new Shot(id,dir,tappedAt,recipe);
         try {writeRecipe(new File(dir,"capture.json"),recipe,s.time);}
         catch(IOException failed){discard(dir); throw failed;}
         return s;
