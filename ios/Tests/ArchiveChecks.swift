@@ -713,7 +713,7 @@ private func checkStripCodes(_ batch: StripBatch, in box: CGRect, input: CGImage
     let w = Int(box.width), h = Int(box.height), x0 = Int(box.minX), y0 = Int(box.minY)
     let win = batch.window
     try expect(win.x == x0 && win.y == y0 && win.width == w && win.height == h,
-               "unexpected upright proof window: (win)")
+               "unexpected upright proof window: \(win)")
     try expect(batch.tiles.count == 4 && batch.tiles.allSatisfy { $0.width == w && $0.height == h },
                "paper crops disagree or letterbox pixels leaked into the raster")
     let decoded = try rgbBytes(input)
@@ -723,14 +723,14 @@ private func checkStripCodes(_ batch: StripBatch, in box: CGRect, input: CGImage
             let origin = 4*((y+y0)*input.width+x+x0), i = 4*(y*w+x)
             let want = film.gray(decoded[origin], decoded[origin+1], decoded[origin+2], x: x, y: y)
             if actual[i] != want || actual[i+1] != want || actual[i+2] != want {
-                throw CheckError.fail("paper (paper) differs from actual source crop at (x),(y): (actual[i]) vs (want)")
+                throw CheckError.fail("paper \(paper) differs from actual source crop at \(x),\(y): \(actual[i]) vs \(want)")
             }
         } }
     }
 }
 
 @MainActor private func runProofRegionChecks() async throws {
-    let fm = FileManager.default, base = fm.temporaryDirectory.appendingPathComponent("pg-strip-(UUID().uuidString)", isDirectory: true)
+    let fm = FileManager.default, base = fm.temporaryDirectory.appendingPathComponent("pg-strip-\(UUID().uuidString)", isDirectory: true)
     defer { try? fm.removeItem(at: base) }
     let archive = NegativeArchive(root: base)
     let recipe = Recipe(paper: 1, filter: 2, grain: 2)
@@ -822,15 +822,17 @@ private func checkStripCodes(_ batch: StripBatch, in box: CGRect, input: CGImage
 }
 
 @MainActor private func runProofFittingChecks() async throws {
-    let fm = FileManager.default, base = fm.temporaryDirectory.appendingPathComponent("pg-strip-layout-(UUID().uuidString)", isDirectory: true)
+    let fm = FileManager.default, base = fm.temporaryDirectory.appendingPathComponent("pg-strip-layout-\(UUID().uuidString)", isDirectory: true)
     defer { try? fm.removeItem(at: base) }
     let archive = NegativeArchive(root: base)
     let backdrop = Color(red: 0.70, green: 0.035, blue: 0.45)
-    func render(_ image: CGImage, outline: ProofWindow? = nil, width: Int, height: Int, inset: CGFloat = 0) throws -> [UInt8] {
+    func render(_ image: CGImage, outline: ProofWindow? = nil, width: Int, height: Int, inset: CGFloat = 0, scale: Int = 1) throws -> [UInt8] {
         let renderer = ImageRenderer(content: ProofFittedImage(image: image, outline: outline).padding(inset)
-            .frame(width: CGFloat(width), height: CGFloat(height)).background(backdrop))
-        renderer.scale = 1
-        guard let result = renderer.cgImage, result.width == width && result.height == height else {
+            .frame(width: CGFloat(width), height: CGFloat(height)).background(backdrop)
+            .environment(\.displayScale, CGFloat(scale)))
+        renderer.scale = CGFloat(scale)
+        renderer.isOpaque = true
+        guard let result = renderer.cgImage, result.width == width*scale && result.height == height*scale else {
             throw CheckError.fail("native proof did not render at bounded size")
         }
         return try rgbBytes(result)
@@ -853,27 +855,64 @@ private func checkStripCodes(_ batch: StripBatch, in box: CGRect, input: CGImage
         try expect(tile(f.darkCenter) < 75 && tile(f.paleCenter) > 190 && small[0] > 140 && small[1] < 45,
                    "real whole-frame tile clipped off a detail patch or painted its letterbox")
 
-        let w = 192, h = 192
-        let plain = try render(full.positive, width: w, height: h, inset: 6)
-        let defaultFrame = try render(full.positive, outline: defaultStrip.window, width: w, height: h, inset: 6)
-        let marked = try render(full.positive, outline: crop.window, width: w, height: h, inset: 6)
-        try expect(plain == defaultFrame, "整张 added an outline or modified the proof")
-        let (left,top,pitch) = fit(sourceW: n.sourceWidth, sourceH: n.sourceHeight, width: w, height: h, inset: 6)
-        let expectX = left + Double(f.darkWindow.minX)*pitch, expectY = top + Double(f.darkWindow.minY)*pitch
-        let expectRight = left + Double(f.darkWindow.maxX)*pitch, expectBottom = top + Double(f.darkWindow.maxY)*pitch
-        var minX = w, minY = h, maxX = -1, maxY = -1, darkStroke = false, lightStroke = false
-        for y in 0..<h { for x in 0..<w {
-            let i = 4*(y*w+x)
-            if plain[i] == marked[i] && plain[i+1] == marked[i+1] && plain[i+2] == marked[i+2] { continue }
-            minX = min(minX,x); minY = min(minY,y); maxX = max(maxX,x); maxY = max(maxY,y)
-            darkStroke = darkStroke || marked[i] < 20
-            lightStroke = lightStroke || marked[i] > 240
-            try expect(Double(x) <= expectX+4 || Double(x) >= expectRight-5 || Double(y) <= expectY+4 || Double(y) >= expectBottom-5,
-                       "ROI is a mask or modifies the full proof interior")
-        } }
-        try expect(abs(Double(minX)-expectX) <= 1 && abs(Double(minY)-expectY) <= 1 &&
-                   abs(Double(maxX+1)-expectRight) <= 1 && abs(Double(maxY+1)-expectBottom) <= 1 && darkStroke && lightStroke,
-                   "native edge box differs from upright window: actual (minX),(minY)–(maxX),(maxY)")
+        let orientation = rotate ? 6 : 1
+        for (w,h,scale) in [(192,192,1), (192,192,2), (173,139,1)] {
+            let (left,top,pitch) = fit(sourceW: n.sourceWidth, sourceH: n.sourceHeight, width: w, height: h, inset: 6)
+            let plain = try render(full.positive, width: w, height: h, inset: 6, scale: scale)
+            let defaultFrame = try render(full.positive, outline: defaultStrip.window, width: w, height: h, inset: 6, scale: scale)
+            let marked = try render(full.positive, outline: crop.window, width: w, height: h, inset: 6, scale: scale)
+            try expect(plain == defaultFrame, "整张 added an outline or modified the proof")
+            let s = Double(scale), rasterW = w*scale, rasterH = h*scale
+            let expected = CGRect(x: (left+Double(f.darkWindow.minX)*pitch)*s, y: (top+Double(f.darkWindow.minY)*pitch)*s,
+                                  width: Double(f.darkWindow.width)*pitch*s, height: Double(f.darkWindow.height)*pitch*s)
+            var minX = rasterW, minY = rasterH, maxX = -1, maxY = -1, count = 0
+            var low = 255, high = 0, lowDelta = 0, highDelta = 0
+            var dark = Array(repeating: Set<Int>(), count: 4), light = dark
+            var outside = 0, interior = 0
+            let core = expected.insetBy(dx: 3*s, dy: 3*s)
+            for y in 0..<rasterH { for x in 0..<rasterW {
+                let i = 4*(y*rasterW+x)
+                if plain[i] == marked[i] && plain[i+1] == marked[i+1] && plain[i+2] == marked[i+2] { continue }
+                let pixel = CGRect(x: x, y: y, width: 1, height: 1)
+                minX = min(minX,x); minY = min(minY,y); maxX = max(maxX,x); maxY = max(maxY,y); count += 1
+                // One destination pixel can straddle a fractional edge; never
+                // allow a pixel whose footprint misses the requested outline.
+                if !pixel.intersects(expected) { outside += 1 }
+                if core.contains(pixel) { interior += 1 }
+                let before = (Int(plain[i])+Int(plain[i+1])+Int(plain[i+2]))/3
+                let after = (Int(marked[i])+Int(marked[i+1])+Int(marked[i+2]))/3
+                let delta = after-before
+                low = min(low,after); high = max(high,after)
+                lowDelta = min(lowDelta,delta); highDelta = max(highDelta,delta)
+                // Independently measure both visible bands along the middle
+                // half of EACH edge. Ignore corners, fractional coverage and
+                // OS color-space rounding; require strong relative contrast
+                // in the correct outer/inner bands, not two isolated pixels.
+                func tally(_ edge: Int, along: Int, distance: Double) {
+                    if delta <= -35 && distance >= -0.5 && distance <= 1.5*s { dark[edge].insert(along) }
+                    if delta >= 35 && distance >= 0.5*s && distance <= 3*s + 0.5 { light[edge].insert(along) }
+                }
+                let px = pixel.midX, py = pixel.midY
+                if py >= expected.minY + expected.height/4 && py < expected.maxY - expected.height/4 {
+                    tally(0, along: y, distance: px-expected.minX)
+                    tally(1, along: y, distance: expected.maxX-px)
+                }
+                if px >= expected.minX + expected.width/4 && px < expected.maxX - expected.width/4 {
+                    tally(2, along: x, distance: py-expected.minY)
+                    tally(3, along: x, distance: expected.maxY-py)
+                }
+            } }
+            let actual = CGRect(x: minX, y: minY, width: max(0,maxX-minX+1), height: max(0,maxY-minY+1))
+            let darkCounts = dark.map { $0.count }, lightCounts = light.map { $0.count }
+            let edgeQuorums = [expected.height, expected.height, expected.width, expected.width].map { Int($0*0.35) }
+            let details = "EXIF \(orientation), \(w)×\(h) @\(scale)×: expected \(expected), actual \(actual), changed \(count), outside \(outside), interior \(interior), dark/light \(darkCounts)/\(lightCounts), codes \(low)...\(high), delta \(lowDelta)...\(highDelta)"
+            try expect(count > 0 && outside == 0 && interior == 0 && abs(actual.minX-expected.minX) <= 1 &&
+                       abs(actual.minY-expected.minY) <= 1 && abs(actual.maxX-expected.maxX) <= 1 && abs(actual.maxY-expected.maxY) <= 1,
+                       "native outline does not trace the exact in-image geometry; \(details)")
+            try expect(edgeQuorums.indices.allSatisfy { darkCounts[$0] >= edgeQuorums[$0] && lightCounts[$0] >= edgeQuorums[$0] },
+                       "native outline did not show two contrasting bands on every edge; \(details)")
+            print("PASS  proof outline \(details)")
+        }
     }
     print("PASS  true SwiftUI whole-fit thumbnails preserve both small edge patches; two-tone ROI matches full image bounds and touches no interior")
 }
