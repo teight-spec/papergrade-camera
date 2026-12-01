@@ -1,0 +1,22 @@
+{
+  "spec_version": 1,
+  "working_space": "sRGB D65, opaque, encoded 8 bits per channel; tone mixing in linear light",
+  "code_range": [0, 32, 64, 96, 128, 160, 192, 224, 255],
+  "papers": [
+    {"id": "standard", "zh": "银盐", "en": "Silver", "curve": [2, 25, 59, 94, 130, 166, 200, 231, 252], "intent": "Long midscale for everyday daylight; no abrupt white clipping."},
+    {"id": "soft", "zh": "雾面", "en": "Mist", "curve": [10, 37, 68, 100, 133, 163, 191, 221, 247], "intent": "Open shadows; paper-base whites for overcast portraits."},
+    {"id": "hard", "zh": "硬调", "en": "Carbon", "curve": [0, 12, 44, 84, 129, 178, 215, 242, 255], "intent": "Stronger split between forms, for architectural rhythm."},
+    {"id": "archive", "zh": "纤维", "en": "Fibre", "curve": [6, 24, 57, 96, 139, 177, 205, 228, 244], "intent": "Clean dark anchor and compressed luminous whites, for winter light."}
+  ],
+  "filters": [
+    {"id": "neutral", "zh": "全色", "en": "Clear", "q10": [218, 732, 74]},
+    {"id": "yellow", "zh": "黄镜", "en": "Yellow", "q10": [410, 556, 58]},
+    {"id": "red", "zh": "红镜", "en": "Red", "q10": [746, 243, 35]},
+    {"id": "green", "zh": "绿镜", "en": "Green", "q10": [152, 830, 42]}
+  ],
+  "grain": [
+    {"id": "clear", "zh": "无", "en": "Clear", "amplitude": 0},
+    {"id": "fine", "zh": "细粒", "en": "Fine", "amplitude": 10},
+    {"id": "coarse", "zh": "粗粒", "en": "Coarse", "amplitude": 20}
+  ]
+}
