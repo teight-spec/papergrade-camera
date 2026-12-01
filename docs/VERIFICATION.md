@@ -8,6 +8,7 @@
 | Android 构建与基础软件 | [Android 36 作业](https://github.com/teight-spec/papergrade-camera/actions/runs/46656864210/job/142675589781) 已通过 JVM、lint、未签名 APK 和 AAB、16 KB 对齐检查。四项 Android 16 测试中第四项屏幕取样拦截偏色。修复后的[重测作业](https://github.com/teight-spec/papergrade-camera/actions/runs/46659379737/job/142684447985)运行四项全部通过；覆盖屏幕精确灰阶、真实 CameraX 虚拟后摄、点快门后重新打开底片和改印，再经 MediaStore 独立读回公开 PNG。[后续记录](https://github.com/teight-spec/papergrade-camera/actions/runs/46661144570/job/142690703484)逐项解析报告，验证均不是 skip。 | [修复](https://github.com/teight-spec/papergrade-camera/commit/dc67ee70313149c927ec26ca94c2a9f03d1d590e)显式使用八位 RGBA 表面，避免默认 RGB565 的不对称通道精度。以该 SHA 之后的重测为准；不会用 JVM 结果替代显示表面验收。 |
 | 已修的真实边界 | 临时导出 PNG 的生命周期审读和回归发现，系统会把同一路径解析成不同前缀；用应用生成的 UUID 跟踪活跃导出后，清理不再删除待 PhotoKit 提交的成片，失败和重启后仍能清理弃件。 | 不以一次成功保存推断低空间、多厂商、长时间拍摄皆无问题。 |
 | 普通字号的竖屏快门 | 私下用原生 SwiftUI 控件和既定 390×742、320×570 视口做静态校样（非手机屏幕截图）。有曝光补偿行时，早期版本会截断快门；按控件固有高度布置后，76 点快门、印样册和调配标签都在首屏，底边留 12 点。固定尺寸、弱化字体或把整台相机改成滚动页都不是解法。 | 该校样只回答布局，不表示已在真机测过安全区、屏幕亮度或 VoiceOver；没有分发校样图。 |
+| 同景阶调校样 | 两种配方的 137×83 彩色校样各配对取样 10,624 点；独立 Python、Swift、Java 对两组 32＋32 桶的固定摘要比对。另检查真实定向 JPEG 的校样像素、原件/单次保存边界和快速切换不接受过时回调。原来的 147,456 成像字节黄金值不更改，新增 6,144 个中性参考字节。 | 取样来自屏幕校样，不是 RAW、传感器余量或原尺寸导出统计。屏幕测量、设备性能和真实无障碍仍需实体设备。详见[阶调验收](NEW-TONAL-PROOF.md)与主线 CI。 |
 | 消费级发行 | **未放行**。没有商店 Release、签名制品或个人手机安装声明。 | 两端物理镜头、低光与高动态实拍、续航/发热、VoiceOver/TalkBack、真实相册授权与写入、受控签名和分发均保留。见[清单](RELEASE-GATES.md)。 |
 
 后续提交的构建状态以 [Native acceptance](https://github.com/teight-spec/papergrade-camera/actions/workflows/native.yml) 对应 SHA 为准。不要用较早提交的通过结果替代当前版本。

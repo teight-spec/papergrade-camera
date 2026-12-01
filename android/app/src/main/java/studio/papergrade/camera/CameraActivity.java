@@ -463,14 +463,14 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     private void showProofImage(){
         if(image==null)return;
         if(!referenceShown){
-            image.setImageBitmap(developed);
+            if(developed==null)image.setImageDrawable(null);else image.setImageBitmap(developed);
             image.setContentDescription("这张底片的黑白印放预览");
             if(referenceBadge!=null)referenceBadge.setVisibility(View.GONE);
             return;
         }
         boolean ready=tonePreview!=null;
         String shortLabel=ready?"底片灰阶参考":toneError||readFailed?"暂时无法显示底片参考":"正在准备底片参考";
-        image.setImageBitmap(ready?tonePreview.reference:null);
+        if(ready)image.setImageBitmap(tonePreview.reference);else image.setImageDrawable(null);
         image.setContentDescription(ready?"这张底片的中性灰阶参考，未应用相纸、滤镜或颗粒。":shortLabel);
         if(referenceBadge!=null){referenceBadge.setText(shortLabel);referenceBadge.setVisibility(View.VISIBLE);}
     }

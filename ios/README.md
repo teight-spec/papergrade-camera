@@ -33,6 +33,7 @@ xcodebuild -project Papergrade.xcodeproj -scheme Papergrade -configuration Debug
 - **触摸坐标。** 以实际显示的等比内框为准，逆转渲染方向，映回该帧的真实干净孔径（视频有效像素范围）；再通过 Apple 的 [视频输出像素→未旋转元数据坐标](https://developer.apple.com/documentation/avfoundation/avcaptureoutput/metadataoutputrectconverted(fromoutputrect:)) 以及[反向转换](https://developer.apple.com/documentation/avfoundation/avcaptureoutput/outputrectconverted(frommetadataoutputrect:)) 检查像素往返，方可送入[对焦](https://developer.apple.com/documentation/avfoundation/avcapturedevice/focuspointofinterest)和[曝光](https://developer.apple.com/documentation/avfoundation/avcapturedevice/exposurepointofinterest)。该映射以当前视频输出而非照片尺寸或完整屏幕计算。四种方向的软件映射已测试，实际传感器对准仍须按实机门槛验证。
 - **显影。** 取景由 Core Image 依照像素缓冲的色彩附件转入 sRGB；图片经 Image I/O 按 EXIF 方向解码，经 Core Graphics 绘入 sRGB 位图，再以同一份 Swift 内核计算灰度。成片为重新编码的无损 PNG，三个 sRGB 通道逐像素相等，不复制原 EXIF、GPS、IPTC、MakerNote、缩略预览或原方向标记。系统编码器可以添加色彩空间、像素尺寸等新的技术属性。
 - **尺寸。** 取景最长边 576、目标上限 12 fps，只持有一个待交付新帧；接触印样最长边 352，四张相纸试条的源最长边 220（试条里取同一中心裁切，大图不裁），冲印预览最长边 1080。各种预览和成片使用同一相纸、滤镜、颗粒种子；各自采样网格及相机 ISP 不同，不承诺放大取景截图能和全尺寸静态照片逐像素相同。导出保留方向与比例，最长边 4096、至多 12,582,912 像素；Image I/O 先缩解，RGB 位图原地改写，同一时刻至多一份大型静态显影作业。
+- **阶调校样。** 默认合拢，不增加取景或一般预览工作。打开后，单次解码与同一 sRGB 输入生成当前印相和等尺寸的「底片灰阶」参考，沿横纵各最多 128 个格心对两张真实输出采样，分别统计 32 档。虚线和实线共享同一垂直刻度，暗端 0–7、亮端 248–255 有文本比例；这不是传感器裁切判断。切换配方时继续保留所选参考模式，等待新结果时不显示旧图／旧图表。看参考暂停保存；回到当前印相可保存。合拢即释放参考与两组统计，保留已显影的当前印相。
 - **保管。** 私有应用支持目录按曝光 UUID 分开存 JPEG、配方/种子记录和小样。建底片先写隐藏临时目录，完成后原子改名入册；改配方先生成新缩略图，再原子替换记录。绝不重写底片。应用不把此目录纳入系统备份；删除应用会丢失未另行保存的底片。未知/损坏记录不被静默销毁；只清理自己可辨认的废弃临时文件。处于 PhotoKit 提交中的输出有独立持有记录，在回调前不会被清理。
 - **输出。** 用户点击保存才申请 `.addOnly` 访问。点击“收好”或成功准备输出时保留配方；退出前未收好的选择不是已保存的编辑。相册拒绝、输出失败会明确提示；写入前可取消，开始 PhotoKit 提交后等待确认再提示成功。删除本机底片有二次确认，不触碰系统相册。系统相册自身可能按用户选择同步。
 - **界面。** 系统字体和动态字号，正常竖屏由取景器伸缩，快门及控制常驻；大字号或极矮视口保留滚动。较大字号换行/改列，常用操作提供 VoiceOver 名称和选中状态。实际 VoiceOver、真实触控、强光可见性和最大字号的可用性仍是实机放行项。
@@ -45,6 +46,7 @@ xcodebuild -project Papergrade.xcodeproj -scheme Papergrade -configuration Debug
 - 用 Apple 原生 Image I/O 生成带真实 GPS 字典和私有 EXIF 注释的横向 JPEG，保存方向 6。实际归档、取图、冲印后验证四个不对称象限均正确旋转，印相 64×96、无原 GPS/EXIF 注释。
 - 重复冲印、更改相纸/滤镜/颗粒后，6,144 个导出像素的三个通道与共享内核逐一相等；相同种子给出同样的颗粒，四张试条彼此不同，彩色 JPEG 字节始终不变。
 - 重新打开独立的归档实例，配方与种子仍在，三个取景偏好单独恢复并拒绝无效索引；损坏卡片保留并报告。覆盖了取消后无孤立输出、运行中的写相册文件不被误清理、冷启动可回收遗留临时文件、删除只影响指定底片。
+- 阶调新增测试通过共享 137×83 双配方的精确桶散列、窄图／1×1、端点与全灰阶；带 EXIF 方向的实际 JPEG 重新读回两张校样所有像素、粒度与各桶，切纸后只变当前印相。覆盖默认合拢、乱序完成、参考状态贯穿新配方、回到单独冲印、取消、原底不变，并以内存渲染真正的阶调卡片（含无障碍尺寸分支）。一次性模拟器的真实 PhotoKit 用例现在先比对再回印相，最后只提交一张。
 - 5000×1600 输入经过真实 PNG 写入，长边为 4096；额外遍历长宽比例验证向上取整仍不超过像素预算。
 - 使用 Apple UIKit、SwiftUI、AVFoundation、Photos 的 **Mac Catalyst 16** API 兼容层，对全部 app Swift 源（包括 DEBUG 测试宿主）做静态类型检查。这个结果**不是**用 iPhoneOS SDK 编译或安装运行的证据。
 

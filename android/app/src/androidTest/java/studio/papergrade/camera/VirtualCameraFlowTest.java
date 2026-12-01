@@ -12,6 +12,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Rect;
 import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.media.ExifInterface;
@@ -236,10 +237,17 @@ public final class VirtualCameraFlowTest {
     }
     private static ImageReading reading(View root,String description){
         View candidate=find(root,described(description));
-        if(!(candidate instanceof ImageView))return null;
-        ImageView image=(ImageView)candidate;
-        if(!(image.getDrawable() instanceof BitmapDrawable) || image.getWidth()==0 || image.getHeight()==0)return null;
-        return new ImageReading(image,((BitmapDrawable)image.getDrawable()).getBitmap());
+        Bitmap bitmap=laidOutBitmap(candidate);
+        return bitmap==null?null:new ImageReading((ImageView)candidate,bitmap);
+    }
+    private static Bitmap laidOutBitmap(View candidate){
+        if(!(candidate instanceof ImageView) || !candidate.isLaidOut()
+                || candidate.getWidth()<=0 || candidate.getHeight()<=0)return null;
+        Drawable drawable=((ImageView)candidate).getDrawable();
+        if(!(drawable instanceof BitmapDrawable))return null;
+        // setImageBitmap(null) can leave a BitmapDrawable shell during an asynchronous proof swap.
+        Bitmap bitmap=((BitmapDrawable)drawable).getBitmap();
+        return bitmap!=null && !bitmap.isRecycled() && bitmap.getWidth()>0 && bitmap.getHeight()>0?bitmap:null;
     }
     private static String legend(View root,String prefix){
         View v=find(root,x->x instanceof TextView && description(x).startsWith(prefix+"，"));
@@ -444,15 +452,14 @@ public final class VirtualCameraFlowTest {
         return new int[]{nonGray,high-low};
     }
     private static boolean proofsReady(View root){
-        View p=find(root,described(PROOF));
-        if(!(p instanceof ImageView) || !(((ImageView)p).getDrawable() instanceof BitmapDrawable))return false;
-        Bitmap b=((BitmapDrawable)((ImageView)p).getDrawable()).getBitmap();
-        int[] stats=monoStats(b);
+        ImageReading shown=reading(root,PROOF);
+        if(shown==null)return false;
+        int[] stats=monoStats(shown.bitmap);
         if(stats[0]!=0 || stats[1]<12)return false;
         for(int i=1;i<=4;i++){
             final String prefix="试条 "+i+"，";
             View strip=find(root,v->description(v).startsWith(prefix));
-            if(strip==null || find(strip,v->v instanceof ImageView && ((ImageView)v).getDrawable() instanceof BitmapDrawable)==null)return false;
+            if(strip==null || find(strip,v->laidOutBitmap(v)!=null)==null)return false;
         }
         View ready=find(root,text("保存成片"));
         return ready!=null && ready.isEnabled();
