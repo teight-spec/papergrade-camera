@@ -39,7 +39,8 @@ struct Studio: View {
             switch journey.route {
             case .camera:
                 CameraScreen(rig: rig, recipe: Binding(get: { recipe }, set: { finderTouched = true; recipe = $0 }),
-                    count: journey.negatives.count, exposure: journey.exposure, recent: journey.recent,
+                    count: journey.negatives.count, loadingInventory: journey.inventoryPending,
+                    exposure: journey.exposure, recent: journey.recent,
                     emptyRecent: journey.emptyRecentDescription, openSheet: journey.openSheet,
                     openRecent: { _ = journey.openRecent($0) }, shutter: shoot)
             case .sheet:
@@ -92,10 +93,15 @@ struct Studio: View {
         }
         .onChange(of: journey.route) { _ in reconcileCamera() }
         .onChange(of: recipe) { rig.select($0) }
-        .alert(item: $notice) { n in
-            if n.settings { return Alert(title: Text(n.title), message: Text(n.detail),
-                primaryButton: .default(Text("打开设置")) { openSystemSettings() }, secondaryButton: .cancel(Text("返回"))) }
-            return Alert(title: Text(n.title), message: Text(n.detail), dismissButton: .default(Text("好")))
+        .alert(notice?.title ?? "", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } }), presenting: notice) { n in
+            if n.settings {
+                Button("打开设置") { openSystemSettings() }
+                Button("返回", role: .cancel) {}
+            } else {
+                Button("好", role: .cancel) {}
+            }
+        } message: { n in
+            Text(n.detail)
         }
     }
 

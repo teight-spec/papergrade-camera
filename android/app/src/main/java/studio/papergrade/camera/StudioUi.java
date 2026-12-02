@@ -1,17 +1,20 @@
 package studio.papergrade.camera;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.*;
-import android.graphics.Bitmap;
 import androidx.core.view.ViewCompat;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -21,15 +24,29 @@ import java.util.Locale;
 final class StudioUi {
     static final int INK=0xff171816,DARK=0xff282a26,PAPER=0xffede9de,SOFT=0xffb9b9aa;
     static final int SUB=0xff5a5b50,LINE=0xff474940,ACCENT=0xffe68a6e,RED=0xff9d452e;
+    static final int PAPER_SURFACE=0xffe3e1d5,PAPER_LINE=0xffc4c3b7,PAPER_CARD=0xffe1dfd3;
+    static final int PAPER_STRIP=0xffdedcd1,PAPER_MAT=0xffd7d5ca,PAPER_WELL=0xffc9c7bd,PAPER_STRIP_WELL=0xffc7c6ba;
+    static final int FINDER_BG=0xff101010,OVERLAY_BG=0xff1b1c19,MARK_LIGHT=0xfff6f6f6;
+    static final int RECENT_PHOTO_BG=0xff232520,RECENT_EMPTY_BG=0xff292a27,RECENT_READY_BG=0xffbcb9aa,RECENT_READY_STROKE=0xffd9d5c7;
+    static final int TONE_BASE=0xfff3f0e6,TONE_BORDER=0xffd3cfc0,TONE_GUIDE=0xffc2beb0,TONE_TRACE=0xff646153;
+    static final int PROOF_DARK=0xff141713,PROOF_LIGHT=0xfffaf7e8;
+    static final int RIPPLE=0x335c5d55,RIPPLE_SUBTLE=0x224c5048;
     static final int MATCH=ViewGroup.LayoutParams.MATCH_PARENT, WRAP=ViewGroup.LayoutParams.WRAP_CONTENT;
+    private static final ThreadLocal<SimpleDateFormat> DATE_FORMAT=ThreadLocal.withInitial(
+            ()->new SimpleDateFormat("yyyy.MM.dd  /  HH:mm",Locale.ROOT));
     final Context c;
-    StudioUi(Context c){this.c=c;}
-    int dp(float v){return Math.round(v*c.getResources().getDisplayMetrics().density);}
-    String date(long time){return new SimpleDateFormat("yyyy.MM.dd  /  HH:mm",Locale.ROOT).format(new Date(time));}
+    private final float density;
+    StudioUi(Context c){this.c=c;this.density=c.getResources().getDisplayMetrics().density;}
+    int dp(float v){return Math.round(v*density);}
+    boolean reduceMotion(){return !ValueAnimator.areAnimatorsEnabled();}
+    String date(long time){return DATE_FORMAT.get().format(new Date(time));}
     LinearLayout col(){LinearLayout v=new LinearLayout(c);v.setOrientation(LinearLayout.VERTICAL);return v;}
     LinearLayout line(){LinearLayout v=new LinearLayout(c);v.setOrientation(LinearLayout.HORIZONTAL);v.setGravity(Gravity.CENTER_VERTICAL);return v;}
     void pad(View v,int x,int y){v.setPadding(dp(x),dp(y),dp(x),dp(y));}
     LinearLayout.LayoutParams p(int w,int h){return new LinearLayout.LayoutParams(w<0?w:dp(w),h<0?h:dp(h));}
+    LinearLayout.LayoutParams p(int w,int h,int topDp){
+        LinearLayout.LayoutParams lp=p(w,h);lp.topMargin=dp(topDp);return lp;
+    }
     LinearLayout.LayoutParams weight(boolean horizontal){return horizontal?new LinearLayout.LayoutParams(0,MATCH,1):new LinearLayout.LayoutParams(MATCH,0,1);}
     LinearLayout.LayoutParams flex(){return new LinearLayout.LayoutParams(0,WRAP,1);}
     TextView text(String s,int sp,int color) {
@@ -43,11 +60,32 @@ final class StudioUi {
         GradientDrawable g=new GradientDrawable();g.setColor(fill);g.setCornerRadius(dp(radius));
         if(stroke!=0)g.setStroke(dp(1),stroke);return g;
     }
+    Drawable focusableSurface(int fill,int stroke,int radius,boolean light,int rippleColor) {
+        StateListDrawable states=new StateListDrawable();
+        GradientDrawable focused=shape(fill,0,radius);
+        focused.setStroke(dp(2),light?RED:ACCENT);
+        states.addState(new int[]{android.R.attr.state_focused},focused);
+        states.addState(new int[0],shape(fill,stroke,radius));
+        if(rippleColor==0 || reduceMotion())return states;
+        return new RippleDrawable(ColorStateList.valueOf(rippleColor),states,null);
+    }
+    Drawable focusOutline(boolean light,int radius) {
+        StateListDrawable states=new StateListDrawable();
+        GradientDrawable focused=shape(0,0,radius);
+        focused.setStroke(dp(2),light?RED:ACCENT);
+        states.addState(new int[]{android.R.attr.state_focused},focused);
+        states.addState(new int[]{android.R.attr.state_selected},focused);
+        states.addState(new int[0],shape(0,0,radius));
+        return states;
+    }
     void style(Button b,boolean active,boolean light) {
+        int key=(active?1:0)|(light?2:0)|(reduceMotion()?4:0);
+        if(Integer.valueOf(key).equals(b.getTag()))return;
+        b.setTag(key);
         int fg=active?(light?PAPER:INK):(light?INK:PAPER);
-        int bg=active?(light?INK:PAPER):(light?0xffe3e1d5:DARK);
+        int bg=active?(light?INK:PAPER):(light?PAPER_SURFACE:DARK);
         b.setBackgroundTintList(null);
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x335c5d55),shape(bg,0,4),null));
+        b.setBackground(focusableSurface(bg,0,4,light,RIPPLE));
         b.setTextColor(fg);b.setSelected(active);
     }
     Button btn(String title,boolean light,Runnable tap) {
@@ -73,7 +111,9 @@ final class StudioUi {
         }else{
             View register=gap(ACCENT);top.addView(register,p(6,15));top.addView(gap(0),p(9,1));
         }
-        TextView brand=mono("PAPERGRADE",15,light?INK:PAPER);brand.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        TextView brand=text("PAPERGRADE",15,light?INK:PAPER);
+        brand.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        brand.setLetterSpacing(.09f);
         top.addView(brand,flex());
         Button button=null;
         if(contact!=null){
@@ -82,7 +122,7 @@ final class StudioUi {
         }else{
             TextView loc=mono(section,12,light?SUB:SOFT);top.addView(loc,p(WRAP,WRAP));
         }
-        root.addView(top,p(MATCH,WRAP));root.addView(gap(light?0xffc4c3b7:LINE),p(MATCH,1));
+        root.addView(top,p(MATCH,WRAP));root.addView(gap(light?PAPER_LINE:LINE),p(MATCH,1));
         return button;
     }
     static final class RecentTile extends LinearLayout {
@@ -95,18 +135,18 @@ final class StudioUi {
             super(ui.c);this.ui=ui;
             setOrientation(VERTICAL);setGravity(Gravity.CENTER);setMinimumHeight(ui.dp(64));
             setPadding(ui.dp(2),ui.dp(1),ui.dp(2),ui.dp(1));
-            setBackground(new RippleDrawable(ColorStateList.valueOf(0x224c5048),ui.shape(INK,0,4),null));
+            setBackground(ui.focusableSurface(INK,0,4,false,RIPPLE_SUBTLE));
             setClickable(true);setFocusable(true);setOnClickListener(v->click.run());
             setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
             window=new FrameLayout(ui.c);
             window.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             ui.pad(window,2,2);
             photo=new ImageView(ui.c);photo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            photo.setBackgroundColor(0xff232520);photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            photo.setBackgroundColor(RECENT_PHOTO_BG);photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
             window.addView(photo,new FrameLayout.LayoutParams(MATCH,MATCH));addView(window,ui.p(45,34));
             TextView title=ui.text("回看",13,PAPER);title.setGravity(Gravity.CENTER);
             title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);addView(title,ui.p(MATCH,WRAP));
-            caption=ui.mono(" ",10,SOFT);caption.setGravity(Gravity.CENTER);
+            caption=ui.mono("\u00a0",10,SOFT);caption.setGravity(Gravity.CENTER);
             caption.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);addView(caption,ui.p(MATCH,WRAP));
         }
         @Override public CharSequence getAccessibilityClassName(){return Button.class.getName();}
@@ -117,9 +157,9 @@ final class StudioUi {
             }
             if(window.getBackground()==null || Boolean.TRUE.equals(window.getTag())!=(image!=null)){
                 window.setTag(image!=null);
-                window.setBackground(ui.shape(image!=null?0xffbcb9aa:0xff292a27,image!=null?0xffd9d5c7:LINE,2));
+                window.setBackground(ui.shape(image!=null?RECENT_READY_BG:RECENT_EMPTY_BG,image!=null?RECENT_READY_STROKE:LINE,2));
             }
-            String mark=shot!=null?shot.shortId():resolved&&!readError?"暂无":" ";
+            String mark=shot!=null?shot.shortId():resolved&&!readError?"暂无":"\u00a0";
             if(!mark.contentEquals(caption.getText()))caption.setText(mark);
             if(shot==null){
                 setContentDescription(readError?"回看，暂未读到最近底片，仍可打开印样":
@@ -146,14 +186,16 @@ final class StudioUi {
     }
     static final class Shutter extends View {
         private final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float density;
         Shutter(Context c,Runnable shoot) {
-            super(c);setClickable(true);setFocusable(true);setContentDescription("快门，拍摄一张底片");
+            super(c);density=c.getResources().getDisplayMetrics().density;
+            setClickable(true);setFocusable(true);setContentDescription("快门，拍摄一张底片");
             setOnClickListener(v->shoot.run());setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         }
         @Override public CharSequence getAccessibilityClassName(){return Button.class.getName();}
         @Override protected void drawableStateChanged(){super.drawableStateChanged();invalidate();}
         @Override protected void onDraw(Canvas c) {
-            float d=getResources().getDisplayMetrics().density;
+            float d=density;
             float radius=Math.min(Math.min(getWidth(),getHeight())/2f-3*d,34*d),x=getWidth()/2f,y=getHeight()/2f;
             pen.setStyle(Paint.Style.STROKE);pen.setStrokeWidth(isFocused()?3*d:1.6f*d);
             pen.setColor(isFocused()?ACCENT:SOFT);c.drawCircle(x,y,radius,pen);

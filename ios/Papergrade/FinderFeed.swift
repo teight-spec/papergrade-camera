@@ -25,9 +25,10 @@ struct FinderTap {
     let stamp: FinderStamp
 }
 
-struct FinderMark {
+struct FinderMark: Equatable {
     let id = UUID()
     let tap: FinderTap
+    static func == (lhs: FinderMark, rhs: FinderMark) -> Bool { lhs.id == rhs.id }
 }
 
 struct FinderFrame {

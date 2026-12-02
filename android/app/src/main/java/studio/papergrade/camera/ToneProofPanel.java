@@ -15,7 +15,6 @@ import static studio.papergrade.camera.StudioUi.*;
 
 /** Two 32-step buckets on one scale. Native legend text is the accessible equivalent of the plot. */
 final class ToneProofPanel extends LinearLayout {
-    private static final int BASE=0xfff3f0e6,GUIDE=0xffc2beb0,TRACE=0xff646153;
     private final StudioUi ui;
     private final TextView scale,neutral,print,loading;
     private final LinearLayout chartGroup;
@@ -25,11 +24,10 @@ final class ToneProofPanel extends LinearLayout {
 
     ToneProofPanel(StudioUi ui,Runnable toggleReference,Runnable retry){
         super(ui.c);this.ui=ui;setOrientation(VERTICAL);
-        setBackground(ui.shape(BASE,0xffd3cfc0,4));ui.pad(this,10,7);
+        setBackground(ui.shape(TONE_BASE,TONE_BORDER,4));ui.pad(this,10,7);
         chartGroup=ui.col();addView(chartGroup,ui.p(MATCH,WRAP));
         scale=ui.text("",12,SUB);chartGroup.addView(scale,ui.p(MATCH,WRAP));
         graph=new TraceChart(ui.c);
-        graph.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         chartGroup.addView(graph,ui.p(MATCH,78));
         LinearLayout axis=ui.line();
         TextView left=ui.mono("0",11,SUB),center=ui.mono("128",11,SUB),right=ui.mono("255",11,SUB);
@@ -41,9 +39,9 @@ final class ToneProofPanel extends LinearLayout {
         chartGroup.addView(neutral,ui.p(MATCH,WRAP));chartGroup.addView(print,ui.p(MATCH,WRAP));
         loading=ui.text("正在计算阶调…",14,SUB);ui.pad(loading,0,8);
         loading.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);addView(loading,ui.p(MATCH,WRAP));
-        compare=ui.btn("看底片参考",true,toggleReference);addView(compare,ui.p(MATCH,WRAP));
+        compare=ui.btn("看底片参考",true,toggleReference);addView(compare,ui.p(MATCH,WRAP,4));
         Button again=ui.btn("重新计算阶调",true,retry);
-        addView(again,ui.p(MATCH,WRAP));again.setVisibility(GONE);
+        addView(again,ui.p(MATCH,WRAP,4));again.setVisibility(GONE);
         TextView note=ui.text("以屏幕校样取样。底片参考只做中性灰度，不代表传感器余量，也不用于保存。",12,SUB);
         ui.pad(note,0,5);addView(note,ui.p(MATCH,WRAP));
         presentRetry=again;
@@ -94,7 +92,11 @@ final class ToneProofPanel extends LinearLayout {
         private final float density;
         private TonalHistogram histogram;
         TraceChart(Context context){
-            super(context);density=context.getResources().getDisplayMetrics().density;
+            super(context);
+            // Decorative: the same numbers are already printed by the scale, neutral
+            // and print labels above. Without this TalkBack announces an unlabelled view.
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            density=context.getResources().getDisplayMetrics().density;
             dots=new DashPathEffect(new float[]{5*density,4*density},0);
         }
         void setHistogram(TonalHistogram value){histogram=value;invalidate();}
@@ -102,7 +104,7 @@ final class ToneProofPanel extends LinearLayout {
             if(histogram==null)return;
             float left=density,right=getWidth()-density,top=3*density,bottom=getHeight()-2*density;
             if(right<=left || bottom<=top)return;
-            pen.setStyle(Paint.Style.STROKE);pen.setStrokeWidth(density*.6f);pen.setPathEffect(null);pen.setColor(GUIDE);
+            pen.setStyle(Paint.Style.STROKE);pen.setStrokeWidth(density*.6f);pen.setPathEffect(null);pen.setColor(TONE_GUIDE);
             for(int n=0;n<=4;n++){
                 float y=top+(bottom-top)*n/4;
                 canvas.drawLine(left,y,right,y,pen);
@@ -123,12 +125,12 @@ final class ToneProofPanel extends LinearLayout {
                 if(i==0)line.moveTo(x,y);else line.lineTo(x,y);
                 line.lineTo(left+(right-left)*(i+1)/TonalHistogram.BINS,y);
             }
-            pen.setColor(reference?TRACE:INK);
+            pen.setColor(reference?TONE_TRACE:INK);
             // A pale underlay on dashed reference segments keeps the two encodings legible if the
             // distributions lie over one another. The solid trace remains in the gaps.
             if(reference){
-                pen.setPathEffect(dots);pen.setColor(BASE);pen.setStrokeWidth(density*3.8f);
-                canvas.drawPath(line,pen);pen.setColor(TRACE);
+                pen.setPathEffect(dots);pen.setColor(TONE_BASE);pen.setStrokeWidth(density*3.8f);
+                canvas.drawPath(line,pen);pen.setColor(TONE_TRACE);
             }else pen.setPathEffect(null);
             pen.setStrokeWidth(density*(reference?1.7f:1.9f));canvas.drawPath(line,pen);
             pen.setPathEffect(null);

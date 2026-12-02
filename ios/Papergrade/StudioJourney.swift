@@ -71,8 +71,9 @@ struct RecentNegative {
 
     init(archive: NegativeArchive) { self.archive = archive }
     var isCamera: Bool { route == .camera }
+    var inventoryPending: Bool { loading || (!hasIndex && archiveError == nil) }
     var emptyRecentDescription: String {
-        if loading || (!hasIndex && archiveError == nil) { return "正在读取最近底片" }
+        if inventoryPending { return "正在读取最近底片" }
         if archiveError != nil || unreadable > 0 { return "暂未读到最近底片" }
         return "还没有底片"
     }

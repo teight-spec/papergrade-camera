@@ -19,6 +19,7 @@ final class ProofWindowImage extends ImageView {
     ProofWindowImage(Context context){
         super(context);dp=getResources().getDisplayMetrics().density;
         setScaleType(ScaleType.FIT_CENTER);
+        setContentDescription("黑白印放预览");
         outline.setStyle(Paint.Style.STROKE);
     }
     void showWindow(StripWindow window,int width,int height,int region){
@@ -41,8 +42,8 @@ final class ProofWindowImage extends ImageView {
         scene.offset(getPaddingLeft(),getPaddingTop());selection.offset(getPaddingLeft(),getPaddingTop());
         int saved=canvas.save();
         canvas.clipRect(scene);
-        outline.setColor(0xff141713);outline.setStrokeWidth(3.5f*dp);canvas.drawRect(selection,outline);
-        outline.setColor(0xfffaf7e8);outline.setStrokeWidth(1.2f*dp);canvas.drawRect(selection,outline);
+        outline.setColor(StudioUi.PROOF_DARK);outline.setStrokeWidth(3.5f*dp);canvas.drawRect(selection,outline);
+        outline.setColor(StudioUi.PROOF_LIGHT);outline.setStrokeWidth(1.2f*dp);canvas.drawRect(selection,outline);
         canvas.restoreToCount(saved);
     }
 }

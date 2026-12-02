@@ -6,7 +6,7 @@ struct Masthead: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 7) {
-                RoundedRectangle(cornerRadius: 1).fill(light ? Ink.darkRed : Ink.vermilion).frame(width: 11, height: 5)
+                RoundedRectangle(cornerRadius: 1).fill(light ? Ink.darkRed : Ink.vermilion).frame(width: 11, height: 5).accessibilityHidden(true)
                 Text("PAPERGRADE").font(.system(.caption2, design: .monospaced).weight(.semibold)).tracking(2)
             }
             Text(title).font(.system(.largeTitle, design: .serif).weight(.regular))
@@ -18,6 +18,7 @@ struct Masthead: View {
 
 struct CameraHeader: View {
     let count: Int
+    var loading = false
     let busy: Bool
     let openSheet: () -> Void
 
@@ -39,7 +40,7 @@ struct CameraHeader: View {
                 .padding(.horizontal, 7).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(busy)
             .accessibilityIdentifier("camera.sheet")
-            .accessibilityLabel("印样").accessibilityValue("\(count) 张底片")
+            .accessibilityLabel("印样").accessibilityValue(loading && count == 0 ? "正在读取底片" : "\(count) 张底片")
             .accessibilityHint("打开本机接触印样")
     }
 }
@@ -62,7 +63,7 @@ struct CameraRecentButton: View {
                         Circle().fill(Ink.vermilion).frame(width: 4, height: 4).padding(3)
                     } else {
                         Image(systemName: "rectangle.dashed")
-                            .font(.system(size: 15))
+                            .font(.subheadline)
                             .foregroundStyle(Ink.secondary)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -71,7 +72,7 @@ struct CameraRecentButton: View {
                     .clipped().accessibilityHidden(true)
                 Text("回看").font(.caption)
                 Text(recent?.negative.number ?? "—").font(.system(.caption2, design: .monospaced))
-                    .lineLimit(1).minimumScaleFactor(0.6).foregroundStyle(Ink.secondary)
+                    .lineLimit(1).foregroundStyle(Ink.secondary)
             }
             .frame(minWidth: 54, minHeight: 44, alignment: .leading)
             .foregroundStyle(Ink.paper).contentShape(Rectangle())
@@ -86,7 +87,7 @@ struct CameraRecentButton: View {
 struct CameraRecipeLabel: View {
     var body: some View {
         VStack(spacing: 4) {
-            Image(systemName: "slider.horizontal.3").font(.title3)
+            Image(systemName: "slider.horizontal.3").font(.title3).accessibilityHidden(true)
             Text("配方").font(.caption)
         }.frame(minWidth: 52, minHeight: 48).foregroundStyle(Ink.paper).contentShape(Rectangle())
     }

@@ -6,7 +6,18 @@ struct CameraPortrait<Heading: View, Finder: View, Station: View, Fallback: View
     let heading: Heading
     let finder: Finder
     let station: Station
-    let fallback: Fallback
+    private let fallback: () -> Fallback
+
+    init(heading: Heading, finder: Finder, station: Station, @ViewBuilder fallback: @escaping () -> Fallback) {
+        self.heading = heading
+        self.finder = finder
+        self.station = station
+        self.fallback = fallback
+    }
+
+    init(heading: Heading, finder: Finder, station: Station, fallback: Fallback) {
+        self.init(heading: heading, finder: finder, station: station) { fallback }
+    }
 
     var body: some View {
         ViewThatFits(in: .vertical) {
@@ -16,7 +27,7 @@ struct CameraPortrait<Heading: View, Finder: View, Station: View, Fallback: View
                 station
             }.padding(.horizontal, 18).padding(.vertical, 10)
                 .frame(maxWidth: 840).frame(maxWidth: .infinity)
-            fallback
+            fallback()
         }
     }
 }

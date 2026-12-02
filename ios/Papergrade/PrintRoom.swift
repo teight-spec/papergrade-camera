@@ -18,6 +18,7 @@ struct PrintRoom: View {
     @State private var success: Recipe?
     @Environment(\.scenePhase) private var scene
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(negative: Negative, origin: PrintVisit.Origin = .sheet, close: @escaping (Negative) -> Void, showNotice: @escaping (StudioNotice) -> Void) {
         self.negative = negative; self.origin = origin; self.close = close; self.showNotice = showNotice
@@ -35,7 +36,10 @@ struct PrintRoom: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
                     HStack {
-                        Button(action: finish) { Label(origin.backTitle, systemImage: "chevron.left").frame(minHeight: 44) }
+                        Button(action: finish) {
+                            Label(origin.backTitle, systemImage: "chevron.left")
+                                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
                             .disabled(locked)
                         Spacer()
                         Text("NO. \(negative.number)").font(.system(.caption2, design: .monospaced)).foregroundStyle(Ink.graphite)
@@ -50,7 +54,7 @@ struct PrintRoom: View {
                     }.font(.caption2).foregroundStyle(Ink.graphite)
                     TonalProofPanel(review: review, locked: locked,
                         expand: { review.setExpanded(!review.expanded) }, swap: { review.toggleReference() }, retry: { review.retry() })
-                    Rectangle().fill(Ink.graphite).frame(height: 1)
+                    Rectangle().fill(Ink.graphite).frame(height: 1).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 8) {
                         ViewThatFits(in: .horizontal) {
                             HStack {
@@ -65,7 +69,7 @@ struct PrintRoom: View {
                         }
                         if strips.failed {
                             Button("重试试条") { strips.retry() }
-                                .font(.subheadline).frame(minHeight: 44).disabled(locked)
+                                .font(.subheadline).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).disabled(locked)
                         }
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: typeSize.isAccessibilitySize ? 2 : 4), spacing: 9) {
                             ForEach(Recipe.papers.indices, id: \.self) { paper in testChip(paper) }
@@ -81,14 +85,15 @@ struct PrintRoom: View {
                             review.choose(next); strips.configure(next)
                         } label: {
                             Label(choice.title, systemImage: choice.undo ? "arrow.uturn.backward" : "camera")
-                                .frame(minHeight: 44)
+                                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                         }.font(.subheadline).disabled(locked)
                             .accessibilityValue(choice.target.label)
                     }
                     Text("预览按屏幕缩小；完整颗粒以保存的印相为准。")
                         .font(.caption).foregroundStyle(Ink.graphite)
                     if rememberFailed {
-                        Button(origin == .camera ? "不保存配方，回照相机" : "不保存配方，返回印样") { close(kept) }.font(.subheadline).frame(minHeight: 44)
+                        Button(origin == .camera ? "不保存配方，回照相机" : "不保存配方，返回印样") { close(kept) }
+                            .font(.subheadline).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     if savePhase == .idle {
                         Button(action: export) { PaperAction(symbol: success == recipe ? "checkmark" : "square.and.arrow.down",
@@ -99,9 +104,13 @@ struct PrintRoom: View {
                         }
                     } else {
                         VStack {
-                            HStack { ProgressView(); Text(stageDescription).font(.subheadline) }.frame(minHeight: 44)
+                            HStack(spacing: 8) {
+                                ProgressView().accessibilityHidden(true)
+                                Text(stageDescription).font(.subheadline)
+                            }.frame(minHeight: 44).accessibilityElement(children: .combine)
                             if savePhase == .asking || savePhase == .developing {
-                                Button("取消本次保存") { saveTask?.cancel() }.font(.subheadline).frame(minHeight: 44)
+                                Button("取消本次保存") { saveTask?.cancel() }
+                                    .font(.subheadline).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                             }
                         }.frame(maxWidth: .infinity)
                     }
@@ -110,6 +119,7 @@ struct PrintRoom: View {
             }
         }
         .foregroundStyle(Ink.black)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: savePhase)
         .task(id: negative.id) {
             let original = await NegativeArchive.shared.shutterRecipe(for: negative)
             if !Task.isCancelled { recall = ShutterRecall(original: original) }
@@ -159,11 +169,15 @@ struct PrintRoom: View {
                 VStack(spacing: 8) {
                     Text(review.expanded ? "阶调校样暂时不可用" : "这张底片暂时不能显影").font(.subheadline)
                     if !review.expanded {
-                        Button("重试显影") { review.retry() }.frame(minHeight: 44)
+                        Button("重试显影") { review.retry() }
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                 }.foregroundStyle(Ink.paper)
             } else {
-                ProgressView(review.usingReference ? "正在更新底片参考" : "正在显影").tint(Ink.paper).foregroundStyle(Ink.paper)
+                VStack(spacing: 8) {
+                    ProgressView().tint(Ink.paper).accessibilityHidden(true)
+                    Text(review.usingReference ? "正在更新底片参考" : "正在显影").font(.subheadline)
+                }.foregroundStyle(Ink.paper).accessibilityElement(children: .combine)
             }
         }
     }
@@ -173,22 +187,35 @@ struct PrintRoom: View {
     }
     private func testChip(_ index: Int) -> some View {
         let chosen = recipe.paper == index
+        let ready = strips.batch?.tiles.indices.contains(index) == true
+        let tileStatus = ready ? (chosen ? "已选" : "") : (strips.failed ? "生成失败" : "正在生成")
         return Button { choose(\.paper, index) } label: {
             VStack(spacing: 4) {
                 ZStack {
                     Rectangle().fill(Ink.panel)
                     if let batch = strips.batch, batch.tiles.indices.contains(index) {
                         ProofFittedImage(image: batch.tiles[index])
-                    } else if strips.failed { Image(systemName: "photo").foregroundStyle(Ink.paper) }
-                    else { ProgressView().tint(Ink.paper) }
+                    } else if strips.failed {
+                        VStack(spacing: 2) {
+                            Image(systemName: "photo").accessibilityHidden(true)
+                            Text("生成失败").font(.caption2)
+                        }.foregroundStyle(Ink.paper)
+                    } else {
+                        VStack(spacing: 2) {
+                            ProgressView().controlSize(.small).tint(Ink.paper).accessibilityHidden(true)
+                            Text("正在生成").font(.caption2)
+                        }.foregroundStyle(Ink.secondary)
+                    }
                 }.aspectRatio(1.32, contentMode: .fit)
                 HStack(spacing: 4) {
-                    if chosen { Image(systemName: "checkmark").font(.caption.weight(.bold)).foregroundStyle(Ink.darkRed) }
+                    if chosen { Image(systemName: "checkmark").font(.caption.weight(.bold)).foregroundStyle(Ink.darkRed).accessibilityHidden(true) }
                     Text(Recipe.papers[index]).font(.subheadline.weight(chosen ? .semibold : .regular))
                 }.frame(minHeight: 28)
             }.padding(3).overlay(Rectangle().strokeBorder(chosen ? Ink.darkRed : Ink.rule, lineWidth: chosen ? 2 : 1)).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(locked)
-            .accessibilityLabel("相纸试条，\(Recipe.papers[index])，\(strips.position.title)").accessibilityAddTraits(chosen ? .isSelected : [])
+            .accessibilityLabel("相纸试条，\(Recipe.papers[index])，\(strips.position.title)")
+            .accessibilityValue(tileStatus)
+            .accessibilityAddTraits(chosen ? .isSelected : [])
     }
     private func choose(_ field: WritableKeyPath<Recipe, Int>, _ index: Int) {
         guard !locked else { return }
@@ -241,7 +268,7 @@ struct PrintRoom: View {
                 savePhase = .committing
                 try await PhotosWriter.commit(file: url, number: negative.number)
                 success = selected
-                showNotice(StudioNotice(title: "黑白印相已存入「照片」", detail: "已添加一张无定位信息的 PNG。纸阶里的彩色底片仍然保留。"))
+                showNotice(StudioNotice(title: "黑白印相已保存到「照片」", detail: "已添加一张无定位信息的 PNG。纸阶里的彩色底片仍然保留。"))
             } catch is CancellationError {
                 // Before PhotoKit submission only. No success notice and no orphaned print.
             } catch {

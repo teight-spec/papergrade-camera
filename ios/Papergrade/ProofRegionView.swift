@@ -16,7 +16,7 @@ struct StripPositionMenu: View {
             HStack(spacing: 6) {
                 Text("试条位置").foregroundStyle(Ink.graphite)
                 Text(position.title).fontWeight(.semibold)
-                Image(systemName: "chevron.down").font(.caption2)
+                Image(systemName: "chevron.down").font(.caption2).accessibilityHidden(true)
             }
             .font(.caption).foregroundStyle(Ink.black)
             .padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
@@ -64,8 +64,8 @@ private struct ProofOutline: View {
             let rect = CGRect(x: left/scale, y: top/scale, width: (right-left)/scale, height: (bottom-top)/scale)
             let fill = FillStyle(eoFill: true, antialiased: false)
             ZStack {
-                ProofRing(bounds: rect, thickness: 3*unit).fill(Color.black, style: fill)
-                ProofRing(bounds: rect.insetBy(dx: unit, dy: unit), thickness: 2*unit).fill(Color.white, style: fill)
+                ProofRing(bounds: rect, thickness: 3*unit).fill(Ink.black, style: fill)
+                ProofRing(bounds: rect.insetBy(dx: unit, dy: unit), thickness: 2*unit).fill(Ink.paper, style: fill)
             }
         }
     }

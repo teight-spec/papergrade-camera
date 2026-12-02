@@ -7,16 +7,17 @@ struct TonalProofPanel: View {
     let swap: () -> Void
     let retry: () -> Void
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: review.expanded ? 10 : 0) {
             Button(action: expand) {
                 HStack(spacing: 9) {
-                    Image(systemName: "chart.xyaxis.line").foregroundStyle(Ink.graphite)
+                    Image(systemName: "chart.xyaxis.line").foregroundStyle(Ink.graphite).accessibilityHidden(true)
                     Text("阶调").fontWeight(.semibold)
                     Spacer()
-                    Image(systemName: review.expanded ? "chevron.up" : "chevron.down").font(.caption)
-                }.font(.subheadline).frame(minHeight: 44).contentShape(Rectangle())
+                    Image(systemName: review.expanded ? "chevron.up" : "chevron.down").font(.caption).accessibilityHidden(true)
+                }.font(.subheadline).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain).disabled(locked)
             .accessibilityLabel("阶调校样").accessibilityValue(review.expanded ? "已展开" : "已折叠")
@@ -40,16 +41,19 @@ struct TonalProofPanel: View {
                         .font(.caption2).foregroundStyle(Ink.graphite).monospacedDigit()
                 } else if review.failed {
                     Text("暂时无法计算阶调。关闭阶调可单独冲印。").font(.subheadline).foregroundStyle(Ink.graphite)
-                    Button("重新计算", action: retry).font(.subheadline).frame(minHeight: 44).disabled(locked)
+                    Button("重新计算", action: retry).font(.subheadline).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).disabled(locked)
                 } else {
-                    ProgressView("正在计算阶调").font(.subheadline).frame(minHeight: 44)
+                    HStack(spacing: 8) {
+                        ProgressView().accessibilityHidden(true)
+                        Text("正在计算阶调").font(.subheadline)
+                    }.frame(minHeight: 44).accessibilityElement(children: .combine)
                 }
                 if review.usingReference || review.tonal != nil {
                     Button(action: swap) {
                         Label(review.usingReference ? "回当前印相" : "看底片参考",
                               systemImage: review.usingReference ? "arrow.uturn.backward" : "circle.lefthalf.filled")
                             .font(.subheadline.weight(.semibold))
-                            .frame(minHeight: 44).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            .frame(minWidth: 44, minHeight: 44).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain).disabled(locked)
                         .accessibilityHint(review.usingReference ? "返回后可保存当前印相" : "在原预览位置显示同尺寸灰阶；不改变配方")
                 }
@@ -63,6 +67,7 @@ struct TonalProofPanel: View {
         .padding(.horizontal, 12).padding(.bottom, review.expanded ? 13 : 0)
         .background(Ink.rule.opacity(review.expanded ? 0.23 : 0.11), in: RoundedRectangle(cornerRadius: 6))
         .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(Ink.rule, lineWidth: 1).allowsHitTesting(false) }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: review.expanded)
     }
 
     private func graph(_ tonal: TonalProof) -> some View {

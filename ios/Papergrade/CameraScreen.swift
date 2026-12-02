@@ -1,3 +1,4 @@
+import QuartzCore
 import SwiftUI
 import UIKit
 
@@ -5,6 +6,7 @@ struct CameraScreen: View {
     @ObservedObject var rig: CaptureRig
     @Binding var recipe: Recipe
     let count: Int
+    var loadingInventory = false
     let exposure: ExposurePhase
     let recent: RecentNegative?
     let emptyRecent: String
@@ -13,6 +15,7 @@ struct CameraScreen: View {
     let shutter: () -> Void
     private var archiving: Bool { exposure.busy }
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { g in
@@ -27,7 +30,17 @@ struct CameraScreen: View {
                     }.frame(width: min(315, g.size.width*0.43))
                 }.padding(14)
             } else {
-                CameraPortrait(heading: heading, finder: finder, station: station, fallback: scrolling(in: g.size))
+                CameraPortrait(heading: heading, finder: finder, station: station) { scrolling(in: g.size) }
+            }
+        }
+        .onChange(of: exposure) { phase in
+            if case let .failed(detail) = phase {
+                UIAccessibility.post(notification: .announcement, argument: detail)
+            }
+        }
+        .onChange(of: rig.meterNote) { note in
+            if let note {
+                UIAccessibility.post(notification: .announcement, argument: note)
             }
         }
     }
@@ -50,16 +63,16 @@ struct CameraScreen: View {
     }
 
     private var heading: some View {
-        CameraHeader(count: count, busy: archiving, openSheet: openSheet)
+        CameraHeader(count: count, loading: loadingInventory, busy: archiving, openSheet: openSheet)
     }
     private var finder: some View {
         ZStack {
-            Color.black
+            Ink.black
             FinderGlass(feed: rig.feed, mode: rig.mode, canMeter: meterEnabled,
                         retry: { rig.setPresenting(true, force: true) }, center: rig.centerMeter,
                         tapped: rig.tapMeter)
         }
-        .overlay { Rectangle().strokeBorder(Color.white.opacity(0.18), lineWidth: 1) }
+        .overlay { Rectangle().strokeBorder(Ink.paper.opacity(0.18), lineWidth: 1) }
     }
     private var station: some View {
         VStack(spacing: 11) {
@@ -86,11 +99,14 @@ struct CameraScreen: View {
                         }
                     } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: "plusminus"); Text(evLabel(rig.exposureBias)).monospacedDigit()
-                            Image(systemName: "chevron.down").font(.caption2)
-                        }.font(.subheadline).foregroundStyle(Ink.paper).frame(minHeight: 44)
+                            Image(systemName: "plusminus").accessibilityHidden(true)
+                            Text(rig.applyingBias ? "EV …" : evLabel(rig.exposureBias)).monospacedDigit()
+                            Image(systemName: "chevron.down").font(.caption2).accessibilityHidden(true)
+                        }.font(.subheadline).foregroundStyle(Ink.paper)
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }.disabled(archiving || rig.applyingBias || rig.mode != .ready)
-                    .accessibilityLabel("相机曝光补偿").accessibilityValue(evLabel(rig.exposureBias))
+                    .accessibilityLabel("相机曝光补偿")
+                    .accessibilityValue(rig.applyingBias ? "正在调整曝光" : evLabel(rig.exposureBias))
                 }
             }
             if let note = rig.meterNote {
@@ -98,11 +114,12 @@ struct CameraScreen: View {
             }
             ChoiceRail(title: "相纸", values: Recipe.papers, selection: recipe.paper, light: false) { recipe.paper = $0 }
                 .disabled(archiving)
-            Rectangle().fill(Ink.secondary.opacity(0.26)).frame(height: 1)
+            Rectangle().fill(Ink.secondary.opacity(0.26)).frame(height: 1).accessibilityHidden(true)
             CameraShutterRow(
                 recent: CameraRecentButton(recent: recent, emptyDescription: emptyRecent, busy: archiving, openRecent: openRecent),
                 settings: settings, canShoot: canShoot, shutter: shutter)
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: rig.meterNote)
     }
 
     private var settings: some View {
@@ -191,15 +208,24 @@ private struct FinderGlass: View {
     }
 
     private func opening(_ t: String) -> some View {
-        VStack(spacing: 10) { ProgressView().tint(Ink.secondary); Text(t).font(.caption).foregroundStyle(Ink.secondary) }
+        VStack(spacing: 10) {
+            ProgressView().tint(Ink.secondary).accessibilityHidden(true)
+            Text(t).font(.caption).foregroundStyle(Ink.secondary)
+        }.accessibilityElement(children: .combine)
     }
     private func status(_ title: String, _ detail: String, action: String? = nil, _ work: @escaping () -> Void = {}) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Rectangle().fill(Ink.vermilion).frame(width: 25, height: 2)
+                Rectangle().fill(Ink.vermilion).frame(width: 25, height: 2).accessibilityHidden(true)
                 Text(title).font(.title3.weight(.semibold)).foregroundStyle(Ink.paper)
                 Text(detail).font(.subheadline).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
-                if let action { Button(action: work) { Label(action, systemImage: "arrow.up.forward").font(.subheadline.weight(.semibold)).frame(minHeight: 44) }.buttonStyle(.plain).foregroundStyle(Ink.paper) }
+                if let action {
+                    Button(action: work) {
+                        Label(action, systemImage: "arrow.up.forward")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).foregroundStyle(Ink.paper)
+                }
             }.frame(maxWidth: 430, alignment: .leading).padding(22).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -214,13 +240,19 @@ private struct FinderTouchPlane: UIViewRepresentable {
 
     func makeUIView(context: Context) -> Surface { Surface() }
     func updateUIView(_ view: Surface, context: Context) {
-        view.activate = activate; view.mark = mark; view.drawMark()
+        view.activate = activate
+        if view.mark != mark {
+            view.mark = mark
+            view.drawMark()
+        }
     }
 
     final class Surface: UIView {
         var activate: ((CGPoint, UIInterfaceOrientation) -> Void)?
         var mark: FinderMark?
         private let ring = CAShapeLayer()
+        private var drawnMarkID: UUID?
+        private var drawnBounds: CGRect = .zero
 
         init() {
             super.init(frame: .zero)
@@ -231,13 +263,17 @@ private struct FinderTouchPlane: UIViewRepresentable {
             ring.fillColor = UIColor.clear.cgColor
             ring.strokeColor = UIColor(Ink.vermilion).cgColor
             ring.lineWidth = 2
+            ring.isHidden = true
             layer.addSublayer(ring)
             let press = UITapGestureRecognizer(target: self, action: #selector(tap(_:)))
             press.cancelsTouchesInView = false
             addGestureRecognizer(press)
         }
         required init?(coder: NSCoder) { nil }
-        override func layoutSubviews() { super.layoutSubviews(); drawMark() }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if bounds != drawnBounds { drawMark() }
+        }
         override func didMoveToWindow() { super.didMoveToWindow(); drawMark() }
 
         @objc private func tap(_ recognizer: UITapGestureRecognizer) {
@@ -247,6 +283,13 @@ private struct FinderTouchPlane: UIViewRepresentable {
         }
 
         func drawMark() {
+            let currentID = mark?.id
+            if currentID == drawnMarkID && bounds == drawnBounds { return }
+            drawnMarkID = currentID
+            drawnBounds = bounds
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
             guard let tap = mark?.tap, let turn = window?.windowScene?.interfaceOrientation.papergradeVideo?.papergradeTurn,
                   turn == tap.basis.geometry.turn else { ring.isHidden = true; return }
             let x = bounds.minX + tap.unit.x * bounds.width, y = bounds.minY + tap.unit.y * bounds.height

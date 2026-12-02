@@ -21,7 +21,7 @@ struct TonalShare {
     let total: Int
     var rare: Bool { count > 0 && count * 1_000 < total }
     var text: String {
-        guard total > 0 else { return "0.0%" }
+        guard total > 0 else { return "未知" }
         if rare { return "<0.1%" }
         return (Double(count)/Double(total)).formatted(.percent.precision(.fractionLength(1)))
     }

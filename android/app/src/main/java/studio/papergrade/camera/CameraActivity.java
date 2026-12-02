@@ -178,6 +178,10 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         if(screen==PRINT)out.putInt("printOrigin",printOrigin);
         super.onSaveInstanceState(out);
     }
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if(level>=TRIM_MEMORY_UI_HIDDEN)ContactAdapter.evictAll();
+    }
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);ViewCompat.requestApplyInsets(host);
         if(screen==CAMERA && capturing){reflowAfterCapture=true;return;}
@@ -198,6 +202,10 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         if(which!=PRINT){
             tonesOpen=false;stripRegion=0;shot=null;recall=null;plate=null;plateId=null;proofed=null;exported=null;printMessage="";
         }
+        host.setBackgroundColor(light?PAPER:INK);
+        WindowInsetsControllerCompat bars=WindowCompat.getInsetsController(getWindow(),host);
+        bars.setAppearanceLightStatusBars(light);
+        bars.setAppearanceLightNavigationBars(light);
         page=ui.col();page.setBackgroundColor(light?PAPER:INK);
         host.addView(page,new FrameLayout.LayoutParams(MATCH,MATCH));
     }
@@ -210,7 +218,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
             new AlertDialog.Builder(this).setTitle("取消这次保存？")
                     .setMessage("不会删除底片。还没有发布的成片将被丢弃。")
                     .setNegativeButton("继续保存",null).setPositiveButton("取消保存",(d,w)->{cancelExport.set(true);printMessage="正在取消…";refreshPrint();}).show();
-        }else if(deleting || capturing){toast(capturing?"正在收好底片，请稍候。":"正在移除底片。");}
+        }else if(deleting || capturing){toast(capturing?"正在收好底片，请稍候。":"正在删除底片。");}
         else if(screen==PRINT)returnFromPrint();else if(screen==SHEET)camera();else finish();
     }
     private void camera() {
@@ -220,7 +228,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         LinearLayout body=new LinearLayout(this);
         body.setOrientation(horizontal?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
         page.addView(body,ui.weight(false));
-        finderStage=new FrameLayout(this);finderStage.setBackgroundColor(0xff101010);
+        finderStage=new FrameLayout(this);finderStage.setBackgroundColor(FINDER_BG);
         finder=new FinderSurface(this);finderStage.addView(finder,new FrameLayout.LayoutParams(MATCH,MATCH));
         overlay=new FrameLayout(this);finderStage.addView(overlay,new FrameLayout.LayoutParams(MATCH,MATCH));
         body.addView(finderStage,ui.weight(horizontal));
@@ -236,18 +244,18 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         evGroup.addView(evMinus,ui.p(48,WRAP));evGroup.addView(evValue,ui.p(WRAP,WRAP));evGroup.addView(evPlus,ui.p(48,WRAP));
         meter.addView(evGroup,ui.p(WRAP,WRAP));controls.addView(meter);
         HorizontalScrollView hs=new HorizontalScrollView(this);hs.setHorizontalScrollBarEnabled(false);hs.setFillViewport(true);
-        LinearLayout papers=ui.line();papers.setGravity(Gravity.CENTER);hs.addView(papers);controls.addView(hs);
+        LinearLayout papers=ui.line();papers.setGravity(Gravity.CENTER);hs.addView(papers);controls.addView(hs,ui.p(MATCH,WRAP,4));
         for(int i=0;i<4;i++) {
             final int n=i;Button b=ui.btn(Recipe.PAPERS[i],false,()->choose(0,n));cameraPapers[i]=b;
             b.setPadding(ui.dp(12),ui.dp(4),ui.dp(12),ui.dp(4));papers.addView(b,ui.p(WRAP,WRAP));
-            if(i<3)papers.addView(ui.gap(0),ui.p(3,1));
+            if(i<3)papers.addView(ui.gap(0),ui.p(4,1));
         }
         LinearLayout bottom=ui.line();bottom.setGravity(Gravity.CENTER);
         recentTile=new StudioUi.RecentTile(ui,this::openRecent);
         bottom.addView(recentTile,ui.flex());
         shutter=new StudioUi.Shutter(this,this::take);bottom.addView(shutter,ui.p(86,84));
         settingsButton=ui.btn("配方",false,this::cameraOptions);settingsButton.setContentDescription("调整镜头滤镜和颗粒");
-        bottom.addView(settingsButton,ui.flex());controls.addView(bottom);
+        bottom.addView(settingsButton,ui.flex());controls.addView(bottom,ui.p(MATCH,WRAP,4));
         restoreRecent();refreshRecent();updateCameraControls();
         if(resumed) startOrExplain();
     }
@@ -277,12 +285,12 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     }
     private void overlay(String title,String reason,String action,Runnable tap) {
         finder.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        overlay.setVisibility(View.VISIBLE);overlay.removeAllViews();overlay.setBackgroundColor(0xff1b1c19);overlay.setClickable(true);
+        overlay.setVisibility(View.VISIBLE);overlay.removeAllViews();overlay.setBackgroundColor(OVERLAY_BG);overlay.setClickable(true);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
         LinearLayout card=ui.col();ui.pad(card,18,5);card.setGravity(Gravity.CENTER);
         TextView heading=ui.text(title,23,PAPER);heading.setGravity(Gravity.CENTER);card.addView(heading);
         TextView detail=ui.text(reason,15,SOFT);detail.setGravity(Gravity.CENTER);ui.pad(detail,6,6);card.addView(detail);
-        if(action!=null){Button b=ui.btn(action,false,tap);ui.style(b,true,false);card.addView(b,ui.p(WRAP,WRAP));}
+        if(action!=null){Button b=ui.btn(action,false,tap);ui.style(b,true,false);card.addView(b,ui.p(WRAP,WRAP,6));}
         scroll.addView(card);overlay.addView(scroll,new FrameLayout.LayoutParams(MATCH,MATCH));
     }
     @Override public void trouble(String text) {
@@ -323,9 +331,12 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         CameraRig.Bias bias=rig.bias();
         evGroup.setVisibility(bias==null?View.GONE:View.VISIBLE);
         if(bias!=null){
-            if(!rig.changingExposure())evValue.setText("EV "+bias.value());
-            else evValue.setText("EV …");
-            evMinus.setContentDescription("降低曝光补偿，目前 "+evValue.getText());evPlus.setContentDescription("提高曝光补偿，目前 "+evValue.getText());
+            boolean changing=rig.changingExposure();
+            String evText=changing?"EV …":"EV "+bias.value();
+            evValue.setText(evText);
+            evValue.setContentDescription(changing?"正在调整曝光":"当前曝光补偿 "+evText);
+            String evSpoken=changing?"正在调整曝光":evText;
+            evMinus.setContentDescription("降低曝光补偿，目前 "+evSpoken);evPlus.setContentDescription("提高曝光补偿，目前 "+evSpoken);
             ui.enabled(evMinus,canUseFrame && bias.index>bias.low);ui.enabled(evPlus,canUseFrame && bias.index<bias.high);
         }
         for(int i=0;i<4;i++){
@@ -400,7 +411,9 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         ui.titleBar(page,"底片","相机",this::back,true);
         LinearLayout mast=ui.col();ui.pad(mast,17,9);
         TextView title=ui.text("接触印样",29,INK);mast.addView(title);
-        TextView count=ui.mono("本机底片  /  正在读取",13,SUB);mast.addView(count);page.addView(mast);
+        TextView count=ui.mono("本机底片  /  正在读取",13,SUB);
+        count.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        mast.addView(count);page.addView(mast);
         FrameLayout area=new FrameLayout(this);page.addView(area,ui.weight(false));final int epoch=viewEpoch;
         DISK.execute(()->{
             try {
@@ -418,12 +431,13 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
                     GridView grid=new GridView(this);ui.pad(grid,12,5);grid.setNumColumns(columns);
                     grid.setHorizontalSpacing(ui.dp(8));grid.setVerticalSpacing(ui.dp(10));grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
                     grid.setClipToPadding(false);grid.setVerticalScrollBarEnabled(true);
-                    adapter=new ContactAdapter(ui,store,DISK,list,tile);
+                    grid.setDrawSelectorOnTop(true);grid.setSelector(ui.focusOutline(true,3));
+                    adapter=new ContactAdapter(ui,store,proofs,list,tile);
                     grid.setAdapter(adapter);grid.setOnItemClickListener((p,v,pos,id)->openById(list.get(pos).id,SHEET,false));
                     area.addView(grid,new FrameLayout.LayoutParams(MATCH,MATCH));
                 });
             } catch(IOException error){main.post(()->{if(on(epoch,SHEET)){
-                count.setText("本机底片");sheetCard(area,"没有读到印样","未能打开本地底片夹。请确认设备有可用空间。","重新读取",this::sheet);
+                count.setText("本机底片  /  读取失败");sheetCard(area,"没有读到印样","未能打开本地底片夹。请确认设备有可用空间。","重新读取",this::sheet);
             }});}
         });
     }
@@ -530,7 +544,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         boolean horizontal=wide();
         LinearLayout body=new LinearLayout(this);body.setOrientation(horizontal?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
         page.addView(body,ui.weight(false));
-        FrameLayout mat=new FrameLayout(this);ui.pad(mat,12,9);mat.setBackgroundColor(0xffd7d5ca);
+        FrameLayout mat=new FrameLayout(this);ui.pad(mat,12,9);mat.setBackgroundColor(PAPER_MAT);
         image=new ProofWindowImage(this);image.setContentDescription("这张底片的黑白印放预览");
         mat.addView(image,new FrameLayout.LayoutParams(MATCH,MATCH));
         referenceBadge=ui.text("底片灰阶参考",12,PAPER);ui.pad(referenceBadge,8,3);
@@ -548,40 +562,44 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         toneToggle=ui.btn("阶调",true,this::toggleTones);meta.addView(toneToggle,ui.p(WRAP,WRAP));
         tools.addView(meta,ui.p(MATCH,WRAP));
         tonePanel=new ToneProofPanel(ui,this::toggleReference,this::retryTones);
-        tools.addView(tonePanel,ui.p(MATCH,WRAP));
+        tools.addView(tonePanel,ui.p(MATCH,WRAP,6));
         LinearLayout stripHeading=ui.line();
         stripHeading.addView(ui.label("相纸试条",true),ui.flex());
         regionButton=ui.btn("试条位置 · 整张",true,this::pickStripRegion);
-        stripHeading.addView(regionButton,ui.p(WRAP,WRAP));tools.addView(stripHeading,ui.p(MATCH,WRAP));
+        stripHeading.addView(regionButton,ui.p(WRAP,WRAP));tools.addView(stripHeading,ui.p(MATCH,WRAP,6));
         HorizontalScrollView hs=new HorizontalScrollView(this);hs.setHorizontalScrollBarEnabled(false);hs.setFillViewport(true);
-        LinearLayout strips=ui.line();strips.setGravity(Gravity.CENTER);hs.addView(strips);tools.addView(hs);
+        LinearLayout strips=ui.line();strips.setGravity(Gravity.CENTER);hs.addView(strips);tools.addView(hs,ui.p(MATCH,WRAP,4));
         float type=getResources().getConfiguration().fontScale;
         int stripW=Math.max(69,Math.min(122,Math.round(69*Math.max(1,type))));
         for(int i=0;i<4;i++) {
             final int n=i;
-            LinearLayout cell=ui.col();ui.pad(cell,3,3);cell.setGravity(Gravity.CENTER);cell.setFocusable(true);
+            LinearLayout cell=new LinearLayout(this){
+                @Override public CharSequence getAccessibilityClassName(){return Button.class.getName();}
+            };
+            cell.setOrientation(LinearLayout.VERTICAL);ui.pad(cell,3,3);cell.setGravity(Gravity.CENTER);
+            cell.setMinimumHeight(ui.dp(48));cell.setMinimumWidth(ui.dp(48));cell.setFocusable(true);
             cell.setOnClickListener(v->choose(0,n));cell.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-            ImageView small=new ImageView(this);small.setScaleType(ImageView.ScaleType.FIT_CENTER);small.setBackgroundColor(0xffc7c6ba);
+            ImageView small=new ImageView(this);small.setScaleType(ImageView.ScaleType.FIT_CENTER);small.setBackgroundColor(PAPER_STRIP_WELL);
             small.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);cell.addView(small,ui.p(MATCH,48));
             TextView name=ui.text(Recipe.PAPERS[n],14,INK);name.setGravity(Gravity.CENTER);name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);cell.addView(name);
             strips.addView(cell,ui.p(stripW,WRAP));if(i<3)strips.addView(ui.gap(0),ui.p(4,1));
             stripCells[i]=cell;stripImages[i]=small;stripTitles[i]=name;
         }
         stripNotice=ui.text("",12,SUB);stripNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        stripNotice.setVisibility(View.GONE);tools.addView(stripNotice,ui.p(MATCH,WRAP));
+        stripNotice.setVisibility(View.GONE);tools.addView(stripNotice,ui.p(MATCH,WRAP,4));
         LinearLayout settings=ui.line();filterButton=ui.btn("",true,()->pick(1));grainButton=ui.btn("",true,()->pick(2));
-        settings.addView(filterButton,ui.flex());settings.addView(ui.gap(0),ui.p(5,1));settings.addView(grainButton,ui.flex());tools.addView(settings);
+        settings.addView(filterButton,ui.flex());settings.addView(ui.gap(0),ui.p(6,1));settings.addView(grainButton,ui.flex());tools.addView(settings,ui.p(MATCH,WRAP,6));
         recallButton=ui.btn("还原拍摄配方",true,this::recallShutter);
-        tools.addView(recallButton,ui.p(WRAP,WRAP));
-        printStatus=ui.text("",14,SUB);printStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);ui.pad(printStatus,2,4);tools.addView(printStatus);
+        tools.addView(recallButton,ui.p(WRAP,WRAP,6));
+        printStatus=ui.text("",14,SUB);printStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);ui.pad(printStatus,2,4);tools.addView(printStatus,ui.p(MATCH,WRAP,4));
         LinearLayout act=ui.line();publishButton=ui.btn("保存成片",true,()->{if(readFailed)renderProof();else publish();});ui.style(publishButton,true,true);
         removeButton=ui.btn("删除底片",true,this::confirmRemove);
-        act.addView(publishButton,ui.flex());act.addView(ui.gap(0),ui.p(5,1));act.addView(removeButton,ui.p(WRAP,WRAP));tools.addView(act);
+        act.addView(publishButton,ui.flex());act.addView(ui.gap(0),ui.p(6,1));act.addView(removeButton,ui.p(WRAP,WRAP));tools.addView(act,ui.p(MATCH,WRAP,4));
         viewPrint=ui.btn("查看已保存的成片",true,()->{
             if(exported==null)return;
             try {startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(exported,"image/png").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));}
             catch(ActivityNotFoundException missing){toast("可在系统相册的 Papergrade 文件夹查看。");}
-        });tools.addView(viewPrint);
+        });tools.addView(viewPrint,ui.p(MATCH,WRAP,6));
         renderProof();
     }
     private void cancelProof() {
@@ -615,8 +633,13 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     private void showProofImage(){
         if(image==null)return;
         if(!referenceShown){
-            if(developed==null)image.setImageDrawable(null);else image.setImageBitmap(developed);
-            image.setContentDescription("这张底片的黑白印放预览");
+            if(developed==null){
+                image.setImageDrawable(null);
+                image.setContentDescription(readFailed?"未能读取这张底片，原文件没有改动。":"正在显影黑白印放预览");
+            }else{
+                image.setImageBitmap(developed);
+                image.setContentDescription("这张底片的黑白印放预览");
+            }
             if(referenceBadge!=null)referenceBadge.setVisibility(View.GONE);
             return;
         }
@@ -684,7 +707,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         regionButton.setContentDescription("试条位置："+place+"。只影响四张试条，整幅印相不会裁切。");
         ui.enabled(regionButton,!exporting && !deleting && !readFailed);
         String note=stripError?"暂时没有试条；可重选位置。整幅印相不受影响。":
-                stripReady==null && stripRegion!=0 && !readFailed?"正在制作"+place+"试条…":"";
+                stripReady==null && !readFailed?"正在制作"+place+"试条…":"";
         if(!note.contentEquals(stripNotice.getText()))stripNotice.setText(note);
         stripNotice.setVisibility(note.isEmpty()?View.GONE:View.VISIBLE);
     }
@@ -774,7 +797,8 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
             }catch(InterruptedIOException cancelled){/* Stale render. */}
             catch(Exception|OutOfMemoryError e){main.post(()->{if(on(view,PRINT) && proofEpoch==epoch){
                 proofJob=null;pairedProofPending=false;readFailed=true;
-                if(tonesOpen){toneError=true;showProofImage();}
+                if(tonesOpen){toneError=true;}
+                showProofImage();
                 printMessage="未能读取底片，原文件没有改动。";refreshPrint();
             }});}
             finally {if(!posted){
@@ -787,7 +811,11 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         boolean busy=exporting || deleting;
         for(int n=0;n<4;n++){
             boolean choice=lab.paper==n;LinearLayout cell=stripCells[n];cell.setSelected(choice);ui.enabled(cell,!busy);
-            cell.setBackground(ui.shape(choice?INK:0xffdedcd1,choice?RED:0,4));
+            int bgKey=(choice?1:0)|(ui.reduceMotion()?2:0);
+            if(!Integer.valueOf(bgKey).equals(cell.getTag())){
+                cell.setTag(bgKey);
+                cell.setBackground(ui.focusableSurface(choice?INK:PAPER_STRIP,choice?RED:0,4,true,RIPPLE_SUBTLE));
+            }
             stripTitles[n].setText((choice?"✓ ":"")+Recipe.PAPERS[n]);stripTitles[n].setTextColor(choice?PAPER:INK);
             cell.setContentDescription("试条 "+(n+1)+"，"+Recipe.PAPERS[n]+(choice?"，已选":"")+"。"+Recipe.PAPER_NOTES[n]);
         }
@@ -840,7 +868,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     private void confirmRemove(){
         if(exporting || deleting)return;
         new AlertDialog.Builder(this).setTitle("删除这张本机底片？")
-                .setMessage("原片、印样和配方都会从纸阶移除，无法恢复。已经保存到系统相册的成片不受影响。")
+                .setMessage("原片、印样和配方都会从纸阶删除，无法恢复。已经保存到系统相册的成片不受影响。")
                 .setNegativeButton("保留",null).setPositiveButton("删除底片",(d,w)->{
                     deleting=true;cancelProof();clearTone();clearStrips();showProofImage();refreshPrint();
                     ExposureStore.Shot s=shot;
@@ -850,11 +878,11 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
                             main.post(()->{
                                 archiveRemoved(s.id);
                                 if(alive() && screen==PRINT && shot==s){
-                                    deleting=false;returnFromPrint();toast("已移除本机底片。");
+                                    deleting=false;returnFromPrint();toast("已删除本机底片。");
                                 }
                             });
                         }
-                        catch(IOException failure){main.post(()->{if(alive()){deleting=false;printMessage="未能移除这张底片。";renderProof();}});}
+                        catch(IOException failure){main.post(()->{if(alive()){deleting=false;printMessage="未能删除这张底片。";renderProof();}});}
                     });
                 }).show();
     }

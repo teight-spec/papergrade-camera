@@ -33,6 +33,7 @@ jobs:
           python3 scripts/generate-film.py --check
           python3 -m unittest discover -s tests -v
           python3 scripts/check-film.py java
+          python3 scripts/check_frontend.py
       - name: Tests, real Android builds and instrumented-test compilation
         working-directory: android
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAndroidTest :app:lintDebug
@@ -100,6 +101,7 @@ jobs:
           python3 scripts/generate-film.py --check
           python3 -m unittest discover -s tests -v
           python3 scripts/check-film.py swift
+          python3 scripts/check_frontend.py
           python3 scripts/proof-negative.py "$RUNNER_TEMP/zone-chart.png"
           scripts/proof-negative.sh "$RUNNER_TEMP/zone-chart.png" "$RUNNER_TEMP/proof.png"
           ios/check.sh
