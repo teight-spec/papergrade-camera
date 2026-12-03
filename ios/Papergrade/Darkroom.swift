@@ -12,6 +12,16 @@ enum Darkroom {
     static let maxSide = 4096
     static let maxPixels = 12_582_912
     static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+    private static let rgbaInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
+
+    private static func uprightSize(_ g: (w: Int, h: Int, orientation: Int)) -> (Int, Int) {
+        (5...8).contains(g.orientation) ? (g.h, g.w) : (g.w, g.h)
+    }
+
+    private static func makeRGBAContext(width: Int, height: Int) -> CGContext? {
+        CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                  space: sRGB, bitmapInfo: rgbaInfo)
+    }
 
     private static func source(_ url: URL) throws -> CGImageSource {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { throw StudioError.badSource }
@@ -27,7 +37,7 @@ enum Darkroom {
         guard let src = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetType(src) as String? == UTType.jpeg.identifier else { throw StudioError.badSource }
         let g = try geometry(src)
-        return (5...8).contains(g.orientation) ? (g.h,g.w) : (g.w,g.h)
+        return uprightSize(g)
     }
     static func cappedSide(width: Int, height: Int, requested: Int) -> Int {
         let side = max(width,height)
@@ -55,7 +65,7 @@ enum Darkroom {
                             seed: UInt32, position: StripPosition) throws -> StripBatch {
         try Task.checkCancellation()
         let src = try source(url), g = try geometry(src)
-        let (w,h) = (5...8).contains(g.orientation) ? (g.h,g.w) : (g.w,g.h)
+        let (w, h) = uprightSize(g)
         guard w == originalWidth, h == originalHeight, let window = ProofWindow(position: position, width: w, height: h) else {
             throw StudioError.badSource
         }
@@ -73,9 +83,7 @@ enum Darkroom {
         let scale = min(1, CGFloat(stripSide)/CGFloat(max(window.width, window.height)))
         let w = max(1, Int((CGFloat(window.width)*scale).rounded()))
         let h = max(1, Int((CGFloat(window.height)*scale).rounded()))
-        let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
-        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4,
-                                  space: sRGB, bitmapInfo: info) else { throw StudioError.badSource }
+        guard let ctx = makeRGBAContext(width: w, height: h) else { throw StudioError.badSource }
         // A normalized clip, not an integer crop of the reduced bitmap. The
         // same true source edges remain indicated on a differently sized proof.
         let sx = CGFloat(w)/CGFloat(window.width), sy = CGFloat(h)/CGFloat(window.height)
@@ -96,9 +104,8 @@ enum Darkroom {
 
     private static func positive(_ image: CGImage, film: PapergradeFilm, proofWindow: ProofWindow?) throws -> CGImage {
         let w = image.width, h = image.height
-        guard w > 0, h > 0, max(w,h) <= maxSide, w*h <= maxPixels,
-              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4,
-                space: sRGB, bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue),
+        guard w > 0, h > 0, max(w, h) <= maxSide, w * h <= maxPixels,
+              let ctx = makeRGBAContext(width: w, height: h),
               let base = ctx.data?.assumingMemoryBound(to: UInt8.self) else { throw StudioError.badSource }
         ctx.interpolationQuality = .none
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
@@ -128,10 +135,9 @@ enum Darkroom {
     static func paired(_ image: CGImage, film: PapergradeFilm) throws -> PreviewFrame {
         try Task.checkCancellation()
         let w = image.width, h = image.height
-        let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
-        guard w > 0, h > 0, max(w,h) <= previewSide,
-              let print = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4, space: sRGB, bitmapInfo: info),
-              let gray = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4, space: sRGB, bitmapInfo: info),
+        guard w > 0, h > 0, max(w, h) <= previewSide,
+              let print = makeRGBAContext(width: w, height: h),
+              let gray = makeRGBAContext(width: w, height: h),
               let printed = print.data?.assumingMemoryBound(to: UInt8.self),
               let neutral = gray.data?.assumingMemoryBound(to: UInt8.self) else { throw StudioError.badSource }
         print.interpolationQuality = .none

@@ -23,6 +23,7 @@ IOS_SOURCE = ROOT / "ios" / "Papergrade"
 CUSTOM_VIEW = re.compile(r"class\s+(\w+)\s+extends\s+(View|SurfaceView|ImageView)\b")
 DESCRIBED = ("setContentDescription(", "IMPORTANT_FOR_ACCESSIBILITY_NO")
 DEPRECATED_ALERT = re.compile(r"\bAlert\s*\(")
+ANIMATED_SWIFT = re.compile(r"(?:\.animation\s*\(|\bwithAnimation\b)")
 
 
 def class_body(text: str, start: int) -> str:
@@ -85,6 +86,10 @@ def check_ios(problems: list[str]) -> int:
         if DEPRECATED_ALERT.search(text):
             problems.append(
                 f"{path.relative_to(ROOT)}: uses deprecated Alert(...) API; use .alert(_:isPresented:presenting:actions:message:)"
+            )
+        if ANIMATED_SWIFT.search(text) and "accessibilityReduceMotion" not in text:
+            problems.append(
+                f"{path.relative_to(ROOT)}: animates UI without checking accessibilityReduceMotion"
             )
 
     if not reduce_motion_found:

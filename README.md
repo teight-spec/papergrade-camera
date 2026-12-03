@@ -15,10 +15,13 @@
 - 成像回归（Python 3 标准库，无付费依赖）：
 
 ```sh
+python3 scripts/audit-source.py
 python3 scripts/generate-film.py --check
+python3 scripts/check_frontend.py
 python3 -m unittest discover -s tests -v
 python3 scripts/check-film.py swift     # 安装 Swift 的机器
 python3 scripts/check-film.py java      # 安装 JDK 的机器
+bash ios/check.sh                       # macOS：工程校验、归档测试与 Catalyst 类型检查
 ```
 
 [产品取舍](docs/DESIGN.md) · [从取景到选片的旅程评审](docs/JOURNEY-REVIEW.md) · [官方接口、竞品和开源代码研究](docs/RESEARCH.md) · [成像管线](docs/IMAGE-PIPELINE.md) · [阶调校样](docs/NEW-TONAL-PROOF.md) · [试条位置](docs/PROOF-REGION.md) · [光学工作台](docs/OPTICAL-BENCH.md) · [已验证与尚未验证](docs/VERIFICATION.md) · [发布验收](docs/RELEASE-GATES.md) · [来源与第三方说明](NOTICE.md)

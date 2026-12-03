@@ -239,7 +239,7 @@ struct PrintRoom: View {
         savePhase = .remembering
         let selected = recipe
         saveTask = Task { @MainActor in
-            defer { savePhase = .idle }
+            defer { savePhase = .idle; saveTask = nil }
             do {
                 let updated = try await NegativeArchive.shared.remember(negative.id, recipe: selected)
                 kept = updated; close(updated)
@@ -255,7 +255,7 @@ struct PrintRoom: View {
         let selected = recipe
         savePhase = .asking
         saveTask = Task { @MainActor in
-            defer { savePhase = .idle }
+            defer { savePhase = .idle; saveTask = nil }
             do {
                 try await PhotosWriter.authorize()
                 try Task.checkCancellation()

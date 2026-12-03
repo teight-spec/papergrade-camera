@@ -111,6 +111,8 @@ actor NegativeArchive {
     private let recentProofs = RecentProofReader()
     private let stripProofs = StripProofLane()
     private let fm = FileManager.default
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
     private let rootOverride: URL?
     private var activePrints = [String:URL]()
     init(root: URL? = nil) { self.rootOverride = root }
@@ -146,7 +148,7 @@ actor NegativeArchive {
     private func thumbURL(_ directory: URL, _ id: UUID) -> URL { directory.appendingPathComponent("proof-\(id.uuidString).jpg") }
 
     private func read(_ directory: URL, id: UUID) throws -> Negative {
-        let card = try JSONDecoder().decode(Negative.self, from: Data(contentsOf: cardURL(directory)))
+        let card = try decoder.decode(Negative.self, from: Data(contentsOf: cardURL(directory)))
         guard card.id == id, card.version == 1, card.recipe.valid,
               card.sourceWidth > 0, card.sourceHeight > 0,
               fm.fileExists(atPath: negativeURL(directory).path) else { throw StudioError.metadata }
@@ -159,7 +161,7 @@ actor NegativeArchive {
         let url = try finderPreferenceURL()
         guard fm.fileExists(atPath: url.path) else { return Recipe() }
         let bytes = try Data(contentsOf: url)
-        guard let saved = try? JSONDecoder().decode(Recipe.self, from: bytes), saved.valid else { return Recipe() }
+        guard let saved = try? decoder.decode(Recipe.self, from: bytes), saved.valid else { return Recipe() }
         return saved
     }
     func rememberFinder(_ recipe: Recipe) throws {
@@ -167,7 +169,7 @@ actor NegativeArchive {
         guard recipe.valid else { throw StudioError.metadata }
         // Compare inside the serialized writer, not against a possibly stale UI cache.
         if try finderPreferences() == recipe { return }
-        try JSONEncoder().encode(recipe).write(to: finderPreferenceURL(), options: .atomic)
+        try encoder.encode(recipe).write(to: finderPreferenceURL(), options: .atomic)
     }
 
     func inventory() throws -> Inventory {
@@ -222,10 +224,10 @@ actor NegativeArchive {
         let card = Negative(version: 1, id: id, date: Date(), seed: seed, sourceWidth: dimensions.0,
                             sourceHeight: dimensions.1, recipe: recipe, thumbnail: thumbnail)
         // Publish with the original JPEG and seed in the same staged-directory commit.
-        try JSONEncoder().encode(ShutterRecord(version: 1, id: id, seed: seed, recipe: recipe))
+        try encoder.encode(ShutterRecord(version: 1, id: id, seed: seed, recipe: recipe))
             .write(to: shutterURL(stage), options: .atomic)
         try makeProof(card, directory: stage)
-        try JSONEncoder().encode(card).write(to: cardURL(stage), options: .atomic)
+        try encoder.encode(card).write(to: cardURL(stage), options: .atomic)
         try fm.moveItem(at: stage, to: directory.appendingPathComponent(id.uuidString, isDirectory: true))
         return card
     }
@@ -235,7 +237,7 @@ actor NegativeArchive {
         guard let dir = try? folder(n.id) else { return nil }
         let url = shutterURL(dir)
         guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, (1...4096).contains(size),
-              let data = try? Data(contentsOf: url), let r = try? JSONDecoder().decode(ShutterRecord.self, from: data),
+              let data = try? Data(contentsOf: url), let r = try? decoder.decode(ShutterRecord.self, from: data),
               r.version == 1, r.id == n.id, r.seed == n.seed, r.recipe.valid else { return nil }
         return r.recipe
     }
@@ -300,7 +302,7 @@ actor NegativeArchive {
         card.recipe = recipe; card.thumbnail = UUID()
         do {
             try makeProof(card, directory: directory)
-            try JSONEncoder().encode(card).write(to: cardURL(directory), options: .atomic)
+            try encoder.encode(card).write(to: cardURL(directory), options: .atomic)
         } catch {
             try? fm.removeItem(at: thumbURL(directory, card.thumbnail)); throw error
         }

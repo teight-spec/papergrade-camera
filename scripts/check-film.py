@@ -18,8 +18,8 @@ with tempfile.TemporaryDirectory() as temp:
         else:
             subprocess.run(['javac','-d',temp,str(root/'android/app/src/main/java/studio/papergrade/camera/PapergradeFilm.java'),str(root/'tests/FilmTrace.java')],check=True)
             command=['java','-cp',temp,'FilmTrace']
-        for name, expected, args in ref:
-            native=subprocess.check_output(command+args)
+        for name, expected, extra_args in ref:
+            native=subprocess.check_output(command+extra_args)
             if native!=expected:
                 idx=next((i for i,(a,b) in enumerate(zip(native,expected)) if a!=b),min(len(native),len(expected)))
                 raise SystemExit(f'{platform} [{name}] disagrees at output {idx}, got {len(native)} bytes vs {len(expected)}')

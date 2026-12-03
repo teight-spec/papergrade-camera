@@ -281,9 +281,7 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
             if !shouldRun || force { self.clearMeterCommand() }
             if shouldRun {
                 if force && self.pending == nil {
-                    if self.session.isRunning { self.session.stopRunning() }
-                    self.video?.setSampleBufferDelegate(nil, queue: nil); self.video = nil; self.photos = nil
-                    self.gate.fromOutput(nil)
+                    self.tearDownSession()
                 }
                 self.ensureRunning()
             }
@@ -387,11 +385,18 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
         } else if notice.name == AVCaptureSession.runtimeErrorNotification {
             clearMeterCommand()
             finishShot(.failure(StudioError.interrupted))
-            if session.isRunning { session.stopRunning() }
-            video?.setSampleBufferDelegate(nil, queue: nil); video = nil; photos = nil; gate.fromOutput(nil)
+            tearDownSession()
             DispatchQueue.main.async { self.feed.clear() }
             if wanted { phase(.failed("相机服务已中断。请重新打开取景器。")) }
         }
+    }
+
+    private func tearDownSession() {
+        if session.isRunning { session.stopRunning() }
+        video?.setSampleBufferDelegate(nil, queue: nil)
+        video = nil
+        photos = nil
+        gate.fromOutput(nil)
     }
 
     func expose(_ complete: @escaping (Result<ExposedImage,Error>) -> Void) {

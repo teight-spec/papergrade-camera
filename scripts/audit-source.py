@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Check the staged/tracked publication surface without inspecting user files elsewhere."""
-import hashlib,pathlib,plistlib,re,subprocess,sys,xml.etree.ElementTree as ET
+import hashlib,pathlib,plistlib,re,subprocess,xml.etree.ElementTree as ET
 root=pathlib.Path(__file__).resolve().parents[1]
 files=[p.decode() for p in subprocess.check_output(['git','-C',str(root),'ls-files','-z']).split(b'\0') if p]
 risky=re.compile(r'(-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{34,}|AKIA[0-9A-Z]{16}|(?:sk-proj-|sk-live-)[A-Za-z0-9_-]{24,}|/(?:Users|home)/[a-zA-Z0-9_.-]+/(?:\.ssh|Desktop|Developer|Documents))')

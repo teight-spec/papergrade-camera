@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Original test negative: gradient zones, colored sample paint and fine edges. Never shipped in the app."""
 from pathlib import Path
-from math import floor
 import sys
 from icon import png
 dest=Path(sys.argv[1])

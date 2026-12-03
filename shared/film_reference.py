@@ -1,9 +1,7 @@
 """Papergrade's independent, readable print recipe. No camera image leaves the device."""
-import functools
 import json
 import math
 import pathlib
-import struct
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SPEC = json.loads((ROOT / "shared/spec/film.json").read_text())
 MAX = 0xFFFFFFFF
@@ -70,8 +68,8 @@ def gray(paper, filt, grain, seed, r,g,b,x,y):
 def neutral(r, g, b):
     """Reference tone of the decoded exposure. Not a sensor reading or a paper choice."""
     weights = SPEC["filters"][0]["q10"]
-    value = (sum(weight * decode(chan) for weight, chan in zip(weights, (r,g,b))) + 512) // 1024
-    return encode(value)
+    value = (sum(weight * LINEAR[chan] for weight, chan in zip(weights, (r, g, b))) + 512) >> 10
+    return GAMMA[value]
 
 def paired_proof(width, height, pixel, *, paper, filt, grain, seed):
     """Offline spatial oracle. `pixel` takes upright x/y and returns an sRGB triplet."""
