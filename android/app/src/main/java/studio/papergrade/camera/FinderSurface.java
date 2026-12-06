@@ -63,6 +63,11 @@ final class FinderSurface extends SurfaceView implements SurfaceHolder.Callback 
     void begin(long generation,Focus listener){active=generation;focus=listener;drawn=null;}
     void expect(FinderLease.Look look){expected=look;}
     void end(){active=-1;expected=null;focus=null;drawn=null;}
+    void releaseBuffers(){
+        if(bitmap!=null){bitmap.recycle();bitmap=null;}
+        bytes=new byte[0];
+        pixels=new int[0];
+    }
     @Override public void surfaceCreated(SurfaceHolder holder){available=true;}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h){}
     @Override public void surfaceDestroyed(SurfaceHolder holder){available=false;drawn=null;}
@@ -119,14 +124,16 @@ final class FinderSurface extends SurfaceView implements SurfaceHolder.Callback 
             b.get(bytes,0,b.remaining());offset=0;
         }
         int step=map.orientation==6?-rs:map.orientation==8?rs:map.orientation==3?-ps:ps;
+        int limit=copy?bytes.length:b.limit();
         int at=0;
         for(int y=0;y<h;y++) {
             int yy=y*sample;
             int i=offset+(cropRect.top+map.sy(0,yy))*rs+(cropRect.left+map.sx(0,yy))*ps;
             for(int x=0;x<w;x++,i+=step*sample) {
                 int r,g,blue;
-                if(copy){r=bytes[i]&255;g=bytes[i+1]&255;blue=bytes[i+2]&255;}
-                else {r=b.get(i)&255;g=b.get(i+1)&255;blue=b.get(i+2]&255;}
+                if(i<0 || i+2>=limit){r=0;g=0;blue=0;}
+                else if(copy){r=bytes[i]&255;g=bytes[i+1]&255;blue=bytes[i+2]&255;}
+                else {r=b.get(i)&255;g=b.get(i+1)&255;blue=b.get(i+2)&255;}
                 int v=recipe.film.gray(r,g,blue,x*sample,yy);
                 pixels[at++]=0xff000000|v*0x010101;
             }

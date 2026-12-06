@@ -163,8 +163,8 @@ final class CaptureRig: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
                 DispatchQueue.main.async { self.meterNote = "相机未接受曝光调整，请重试。" }
                 return
             }
-            self.sessionQ.asyncAfter(deadline: .now() + 4) {
-                guard self.biasTicket == ticket else { return }
+            self.sessionQ.asyncAfter(deadline: .now() + 4) { [weak self] in
+                guard let self, self.biasTicket == ticket else { return }
                 self.clearMeterCommand(); self.offerMeter(d)
                 DispatchQueue.main.async { self.meterNote = "未收到曝光稳定信号。请检查画面后重试。" }
             }

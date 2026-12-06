@@ -260,9 +260,11 @@ final class CameraRig {
         lease.close();armExpiry(generation,FinderLease.NO_DEADLINE);
         if(firstFrameTimeout!=null){main.removeCallbacks(firstFrameTimeout);firstFrameTimeout=null;}
         pose.disable();displays.unregisterDisplayListener(displayListener);
-        if(finder!=null){finder.end();finder=null;}
+        FinderSurface oldFinder=finder;
+        if(oldFinder!=null){oldFinder.end();finder=null;}
         if(camera!=null)camera.getCameraInfo().getCameraState().removeObservers(activity);
         if(analysis!=null)analysis.clearAnalyzer();
+        if(oldFinder!=null && !analyzer.isShutdown())analyzer.execute(oldFinder::releaseBuffers);
         if(provider!=null) {
             // Only release our own uses, never every use case owned by this process.
             if(analysis!=null && capture!=null)provider.unbind(analysis,capture);
