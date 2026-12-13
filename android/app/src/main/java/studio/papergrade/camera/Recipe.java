@@ -27,6 +27,8 @@ final class Recipe {
         final Recipe original;
         private Recipe before;
         ShutterRecall(Recipe original){this.original=original;}
+        boolean hasOriginal(){return original!=null;}
+        boolean matchesOriginal(Recipe current){return original!=null && original.sameLook(current);}
         Recipe target(Recipe current){
             if(original==null || current==null || current.seed!=original.seed)return null;
             return original.sameLook(current)?before:original;

@@ -11,63 +11,86 @@ struct TonalProofPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: review.expanded ? 10 : 0) {
-            Button(action: expand) {
-                HStack(spacing: 9) {
-                    Image(systemName: "chart.xyaxis.line").foregroundStyle(Ink.graphite).accessibilityHidden(true)
-                    Text("阶调").fontWeight(.semibold)
-                    Spacer()
-                    Image(systemName: review.expanded ? "chevron.up" : "chevron.down").font(.caption).accessibilityHidden(true)
-                }.font(.subheadline).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).disabled(locked)
-            .accessibilityLabel("阶调校样").accessibilityValue(review.expanded ? "已展开" : "已折叠")
-
-            if review.expanded {
-                if let tonal = review.tonal {
-                    graph(tonal)
-                    if textSize.isAccessibilitySize { stackedLegends(tonal) }
-                    else {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 14) {
-                                legend("底片灰阶", tonal.negative, dashed: true).fixedSize()
-                                Spacer(minLength: 0)
-                                legend("当前印相", tonal.positive, dashed: false).fixedSize()
-                            }
-                            stackedLegends(tonal)
-                        }
-                    }
-                    let top = TonalShare(count: tonal.maximumBin, total: tonal.negative.count)
-                    Text("每档占比 0–\(top.text) · 校样取样 \(tonal.negative.count.formatted()) 点")
-                        .font(.caption2).foregroundStyle(Ink.graphite).monospacedDigit()
-                } else if review.failed {
-                    Text("暂时无法计算阶调。关闭阶调可单独冲印。").font(.subheadline).foregroundStyle(Ink.graphite)
-                    Button("重新计算", action: retry).font(.subheadline).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).disabled(locked)
-                } else {
-                    HStack(spacing: 8) {
-                        ProgressView().accessibilityHidden(true)
-                        Text("正在计算阶调").font(.subheadline)
-                    }.frame(minHeight: 44).accessibilityElement(children: .combine)
-                }
-                if review.usingReference || review.tonal != nil {
-                    Button(action: swap) {
-                        Label(review.usingReference ? "回当前印相" : "看底片参考",
-                              systemImage: review.usingReference ? "arrow.uturn.backward" : "circle.lefthalf.filled")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(minWidth: 44, minHeight: 44).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(locked)
-                        .accessibilityHint(review.usingReference ? "返回后可保存当前印相" : "在原预览位置显示同尺寸灰阶；不改变配方")
-                }
-                if review.tonal != nil {
-                    Text("底片灰阶取自同一张 JPEG，未加相纸、滤镜或颗粒。")
-                        .font(.caption).foregroundStyle(Ink.graphite).fixedSize(horizontal: false, vertical: true)
-                }
-            }
+            disclosureHeader
+            if review.expanded { expandedBody }
         }
         .foregroundStyle(Ink.black)
         .padding(.horizontal, 12).padding(.bottom, review.expanded ? 13 : 0)
         .background(Ink.rule.opacity(review.expanded ? 0.23 : 0.11), in: RoundedRectangle(cornerRadius: 6))
         .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(Ink.rule, lineWidth: 1).allowsHitTesting(false) }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: review.expanded)
+    }
+
+    private var disclosureHeader: some View {
+        Button(action: expand) {
+            HStack(spacing: 9) {
+                Image(systemName: "chart.xyaxis.line").foregroundStyle(Ink.graphite).accessibilityHidden(true)
+                Text("阶调").fontWeight(.semibold)
+                if !review.expanded {
+                    Text("对比底片与印相明暗分布")
+                        .font(.caption)
+                        .foregroundStyle(Ink.graphite)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: review.expanded ? "chevron.up" : "chevron.down").font(.caption).accessibilityHidden(true)
+            }.font(.subheadline).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(locked)
+        .accessibilityLabel("阶调校样").accessibilityValue(review.expanded ? "已展开" : "已折叠")
+    }
+
+    @ViewBuilder
+    private var expandedBody: some View {
+        if let tonal = review.tonal {
+            tonalLoadedSection(tonal)
+        } else if review.failed {
+            Text("暂时无法计算阶调。关闭阶调可单独冲印。").font(.subheadline).foregroundStyle(Ink.graphite)
+            Button("重新计算", action: retry).font(.subheadline).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).disabled(locked)
+        } else {
+            HStack(spacing: 8) {
+                ProgressView().accessibilityHidden(true)
+                Text("正在计算阶调").font(.subheadline)
+            }.frame(minHeight: 44).accessibilityElement(children: .combine)
+        }
+
+        if review.usingReference || review.tonal != nil {
+            referenceSwapButton
+        }
+        if review.tonal != nil {
+            Text("底片灰阶取自同一张 JPEG，未加相纸、滤镜或颗粒。")
+                .font(.caption).foregroundStyle(Ink.graphite).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private func tonalLoadedSection(_ tonal: TonalProof) -> some View {
+        graph(tonal)
+        if textSize.isAccessibilitySize {
+            stackedLegends(tonal)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) {
+                    legend("底片灰阶", tonal.negative, dashed: true).fixedSize()
+                    Spacer(minLength: 0)
+                    legend("当前印相", tonal.positive, dashed: false).fixedSize()
+                }
+                stackedLegends(tonal)
+            }
+        }
+        let top = TonalShare(count: tonal.maximumBin, total: tonal.negative.count)
+        Text("每档占比 0–\(top.text) · 校样取样 \(tonal.negative.count.formatted()) 点")
+            .font(.caption2).foregroundStyle(Ink.graphite).monospacedDigit()
+    }
+
+    private var referenceSwapButton: some View {
+        Button(action: swap) {
+            Label(review.usingReference ? "回当前印相" : "看底片参考",
+                  systemImage: review.usingReference ? "arrow.uturn.backward" : "circle.lefthalf.filled")
+                .font(.subheadline.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(locked)
+            .accessibilityHint(review.usingReference ? "返回后可保存当前印相" : "在原预览位置显示同尺寸灰阶；不改变配方")
     }
 
     private func graph(_ tonal: TonalProof) -> some View {

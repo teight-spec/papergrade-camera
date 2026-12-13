@@ -80,7 +80,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     private final ImageView[] stripImages=new ImageView[4];
     private final LinearLayout[] stripCells=new LinearLayout[4];
     private final TextView[] stripTitles=new TextView[4];
-    private TextView printStatus,printMeta;
+    private TextView printStatus,printMeta,printRecipeSummary,toneHint;
     private Button publishButton,removeButton,filterButton,grainButton,viewPrint,recallButton;
     private Recipe.ShutterRecall recall;
     private Uri exported;
@@ -198,6 +198,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         cancelProof();clearTone();clearStrips();referenceShown=keepReference;rig.stop();screen=which;updateBackRouting();
         if(image!=null){image.setImageDrawable(null);image=null;}
         developed=null;proofPlate=null;tonePanel=null;referenceBadge=null;regionButton=null;stripNotice=null;
+        printRecipeSummary=null;toneHint=null;
         host.removeAllViews();
         if(which!=PRINT){
             tonesOpen=false;stripRegion=0;shot=null;recall=null;plate=null;plateId=null;proofed=null;exported=null;printMessage="";
@@ -354,9 +355,30 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     }
     private void cameraOptions(){
         if(capturing)return;
-        new AlertDialog.Builder(this).setTitle("拍摄配方").setItems(
-                new String[]{"镜头滤镜  /  "+Recipe.FILTERS[live.filter],"颗粒  /  "+Recipe.GRAINS[live.grain]},
-                (d,w)->pick(w+1)).setNegativeButton("关闭",null).show();
+        LinearLayout panel=ui.col();panel.setBackgroundColor(PAPER);ui.pad(panel,16,12);
+        panel.addView(ui.text("镜头滤镜 · 改变颜色的明暗",13,SUB),ui.p(MATCH,WRAP));
+        panel.addView(buildCameraRecipeRow(1,Recipe.FILTERS),ui.p(MATCH,WRAP,6));
+        panel.addView(ui.text("颗粒 · 改变相纸的表面",13,SUB),ui.p(MATCH,WRAP,12));
+        panel.addView(buildCameraRecipeRow(2,Recipe.GRAINS),ui.p(MATCH,WRAP,6));
+        new AlertDialog.Builder(this).setTitle("拍摄配方").setView(panel).setPositiveButton("完成",null).show();
+    }
+    private HorizontalScrollView buildCameraRecipeRow(int kind,String[] names){
+        HorizontalScrollView scroll=new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);scroll.setFillViewport(true);
+        LinearLayout row=ui.line();scroll.addView(row);
+        final Button[] buttons=new Button[names.length];
+        for(int i=0;i<names.length;i++){
+            final int index=i;
+            Button b=ui.btn(names[i],true,()->{
+                choose(kind,index);
+                for(int k=0;k<buttons.length;k++)ui.style(buttons[k],live.at(kind)==k,true);
+            });
+            ui.style(b,live.at(kind)==i,true);
+            buttons[i]=b;
+            row.addView(b,ui.flex());
+            if(i<names.length-1)row.addView(ui.gap(0),ui.p(4,1));
+        }
+        return scroll;
     }
     private void pick(int kind) {
         if(exporting || deleting || capturing)return;
@@ -418,28 +440,34 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         DISK.execute(()->{
             try {
                 List<ExposureStore.Shot> list=store.list();
-                main.post(()->{
-                    if(!on(epoch,SHEET))return;
-                    count.setText("本机底片  /  "+list.size()+" 张");
-                    if(list.isEmpty()){
-                        sheetCard(area,"还没有底片","拍下一张，它就会出现在这里。原片只留在这台设备。","去拍摄",this::camera);
-                        return;
-                    }
-                    int width=getResources().getConfiguration().screenWidthDp;
-                    int columns=Math.max(1,Math.min(5,width/(getResources().getConfiguration().fontScale>1.4f?200:152)));
-                    int tile=Math.max(100,Math.min(220,(width-32-(columns-1)*9)/columns));
-                    GridView grid=new GridView(this);ui.pad(grid,12,5);grid.setNumColumns(columns);
-                    grid.setHorizontalSpacing(ui.dp(8));grid.setVerticalSpacing(ui.dp(10));grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
-                    grid.setClipToPadding(false);grid.setVerticalScrollBarEnabled(true);
-                    grid.setDrawSelectorOnTop(true);grid.setSelector(ui.focusOutline(true,3));
-                    adapter=new ContactAdapter(ui,store,proofs,list,tile);
-                    grid.setAdapter(adapter);grid.setOnItemClickListener((p,v,pos,id)->openById(list.get(pos).id,SHEET,false));
-                    area.addView(grid,new FrameLayout.LayoutParams(MATCH,MATCH));
-                });
-            } catch(IOException error){main.post(()->{if(on(epoch,SHEET)){
-                count.setText("本机底片  /  读取失败");sheetCard(area,"没有读到印样","未能打开本地底片夹。请确认设备有可用空间。","重新读取",this::sheet);
-            }});}
+                main.post(()->populateSheetArea(area,count,list,epoch));
+            } catch(IOException error){
+                main.post(()->showSheetReadError(area,count,epoch));
+            }
         });
+    }
+    private void populateSheetArea(FrameLayout area,TextView count,List<ExposureStore.Shot> list,int epoch){
+        if(!on(epoch,SHEET))return;
+        count.setText("本机底片  /  "+list.size()+" 张");
+        if(list.isEmpty()){
+            sheetCard(area,"还没有底片","拍下一张，它就会出现在这里。原片只留在这台设备。","去拍摄",this::camera);
+            return;
+        }
+        int width=getResources().getConfiguration().screenWidthDp;
+        int columns=Math.max(1,Math.min(5,width/(getResources().getConfiguration().fontScale>1.4f?200:152)));
+        int tile=Math.max(100,Math.min(220,(width-32-(columns-1)*9)/columns));
+        GridView grid=new GridView(this);ui.pad(grid,12,5);grid.setNumColumns(columns);
+        grid.setHorizontalSpacing(ui.dp(8));grid.setVerticalSpacing(ui.dp(10));grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        grid.setClipToPadding(false);grid.setVerticalScrollBarEnabled(true);
+        grid.setDrawSelectorOnTop(true);grid.setSelector(ui.focusOutline(true,3));
+        adapter=new ContactAdapter(ui,store,proofs,list,tile);
+        grid.setAdapter(adapter);grid.setOnItemClickListener((p,v,pos,id)->openById(list.get(pos).id,SHEET,false));
+        area.addView(grid,new FrameLayout.LayoutParams(MATCH,MATCH));
+    }
+    private void showSheetReadError(FrameLayout area,TextView count,int epoch){
+        if(!on(epoch,SHEET))return;
+        count.setText("本机底片  /  读取失败");
+        sheetCard(area,"没有读到印样","未能打开本地底片夹。请确认设备有可用空间。","重新读取",this::sheet);
     }
     private void sheetCard(FrameLayout area,String title,String text,String action,Runnable tap){
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
@@ -524,18 +552,27 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
     private void openById(String id,int scope,int origin,boolean onlyRecent){
         final int epoch=viewEpoch,request=++openGeneration;
         final long revision=recent.revision();
-        DISK.execute(()->{try{
-            ExposureStore.Shot found=store.read(id);Recipe previous=store.printRecipe(found);
-            main.post(()->{
-                if(!on(epoch,scope) || request!=openGeneration || capturing
-                        || (onlyRecent && !recent.matches(revision,id)))return;
-                shot=found;lab=previous;recall=new Recipe.ShutterRecall(found.captureKnown?found.recipe:null);printOrigin=origin;exported=null;printMessage="";readFailed=false;print();
-            });
-        }catch(IOException missing){main.post(()->{
-            if(!on(epoch,scope) || request!=openGeneration || (onlyRecent && !recent.matches(revision,id)))return;
-            if(onlyRecent)archiveRemoved(id);
-            toast("这张底片已不在本机。");
-        });}});
+        DISK.execute(()->{
+            try{
+                ExposureStore.Shot found=store.read(id);
+                Recipe previous=store.printRecipe(found);
+                main.post(()->deliverOpenedShot(found,previous,epoch,scope,origin,request,onlyRecent,revision,id));
+            }catch(IOException missing){
+                main.post(()->deliverMissingShot(epoch,scope,request,onlyRecent,revision,id));
+            }
+        });
+    }
+    private void deliverOpenedShot(ExposureStore.Shot found,Recipe previous,int epoch,int scope,int origin,
+                                   int request,boolean onlyRecent,long revision,String id){
+        if(!on(epoch,scope) || request!=openGeneration || capturing || (onlyRecent && !recent.matches(revision,id)))return;
+        shot=found;lab=previous;recall=new Recipe.ShutterRecall(found.captureKnown?found.recipe:null);
+        printOrigin=origin;exported=null;printMessage="";readFailed=false;
+        print();
+    }
+    private void deliverMissingShot(int epoch,int scope,int request,boolean onlyRecent,long revision,String id){
+        if(!on(epoch,scope) || request!=openGeneration || (onlyRecent && !recent.matches(revision,id)))return;
+        if(onlyRecent)archiveRemoved(id);
+        toast("这张底片已不在本机。");
     }
     private String printIdentity(ExposureStore.Shot s){return "底片 "+s.shortId()+"\n"+ui.date(s.time);}
     private void print() {
@@ -561,6 +598,10 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         LinearLayout meta=ui.line();printMeta=ui.mono(printIdentity(shot),12,SUB);meta.addView(printMeta,ui.flex());
         toneToggle=ui.btn("阶调",true,this::toggleTones);meta.addView(toneToggle,ui.p(WRAP,WRAP));
         tools.addView(meta,ui.p(MATCH,WRAP));
+        printRecipeSummary=ui.text("",12,SUB);
+        tools.addView(printRecipeSummary,ui.p(MATCH,WRAP,3));
+        toneHint=ui.text("展开阶调可对比底片灰阶与成片明暗分布",12,SUB);
+        tools.addView(toneHint,ui.p(MATCH,WRAP,2));
         tonePanel=new ToneProofPanel(ui,this::toggleReference,this::retryTones);
         tools.addView(tonePanel,ui.p(MATCH,WRAP,6));
         LinearLayout stripHeading=ui.line();
@@ -661,24 +702,28 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         toneJob=proofs.submit(()->{
             try{
                 Darkroom.TonePreview pair=source.compare(shown,()->toneEpoch!=mark || proofEpoch!=revision);
-                main.post(()->{
-                    if(!on(view,PRINT) || !tonesOpen || toneEpoch!=mark || proofEpoch!=revision
-                            || shot!=s || lab!=r || shown!=developed){
-                        pair.reference.recycle();return;
-                    }
-                    toneJob=null;tonePreview=pair;
-                    if(referenceShown)showProofImage();
-                    refreshPrint();
-                });
+                main.post(()->deliverToneSuccess(pair,view,mark,revision,s,r,shown));
             }catch(InterruptedIOException cancelled){/* Folded, replaced or navigated away. */}
-            catch(Exception|OutOfMemoryError e){main.post(()->{
-                if(on(view,PRINT) && tonesOpen && toneEpoch==mark && proofEpoch==revision){
-                    toneJob=null;toneError=true;
-                    if(referenceShown)showProofImage();
-                    refreshPrint();
-                }
-            });}
+            catch(Exception|OutOfMemoryError e){
+                main.post(()->deliverToneFailure(view,mark,revision));
+            }
         });
+    }
+    private void deliverToneSuccess(Darkroom.TonePreview pair,int view,int mark,int revision,
+                                    ExposureStore.Shot s,Recipe r,Bitmap shown){
+        if(!on(view,PRINT) || !tonesOpen || toneEpoch!=mark || proofEpoch!=revision
+                || shot!=s || lab!=r || shown!=developed){
+            pair.reference.recycle();return;
+        }
+        toneJob=null;tonePreview=pair;
+        if(referenceShown)showProofImage();
+        refreshPrint();
+    }
+    private void deliverToneFailure(int view,int mark,int revision){
+        if(!on(view,PRINT) || !tonesOpen || toneEpoch!=mark || proofEpoch!=revision)return;
+        toneJob=null;toneError=true;
+        if(referenceShown)showProofImage();
+        refreshPrint();
     }
     private void pickStripRegion(){
         if(screen!=PRINT || exporting || deleting)return;
@@ -722,25 +767,81 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         stripJob=stripWork.submit(()->{
             try{
                 Darkroom.StripProofs result=wanted.source.strips(wanted.region,look,()->stripEpoch!=epoch);
-                main.post(()->{
-                    if(!on(view,PRINT) || stripEpoch!=epoch || stripWanted!=wanted || shot==null
-                            || !wanted.agrees(stripSource,shot.id,stripRegion,lab)){
-                        result.recycle();return;
-                    }
-                    stripJob=null;stripReady=wanted;
-                    for(int n=0;n<stripImages.length;n++)stripImages[n].setImageBitmap(result.cards[n]);
-                    image.showWindow(wanted.region==0?null:result.window,wanted.source.full.w,wanted.source.full.h,wanted.region);
-                    updateStripControls();
-                });
+                main.post(()->deliverStripSuccess(result,wanted,view,epoch));
             }catch(InterruptedIOException cancelled){/* A newer exact window owns the slot. */}
-            catch(Exception|OutOfMemoryError error){main.post(()->{
-                if(on(view,PRINT) && stripEpoch==epoch && stripWanted==wanted){
-                    stripJob=null;stripError=true;updateStripControls();
-                }
-            });}
+            catch(Exception|OutOfMemoryError error){
+                main.post(()->deliverStripFailure(wanted,view,epoch));
+            }
         });
     }
+    private void deliverStripSuccess(Darkroom.StripProofs result,StripLook wanted,int view,int epoch){
+        if(!on(view,PRINT) || stripEpoch!=epoch || stripWanted!=wanted || shot==null
+                || !wanted.agrees(stripSource,shot.id,stripRegion,lab)){
+            result.recycle();return;
+        }
+        stripJob=null;stripReady=wanted;
+        for(int n=0;n<stripImages.length;n++)stripImages[n].setImageBitmap(result.cards[n]);
+        image.showWindow(wanted.region==0?null:result.window,wanted.source.full.w,wanted.source.full.h,wanted.region);
+        updateStripControls();
+    }
+    private void deliverStripFailure(StripLook wanted,int view,int epoch){
+        if(!on(view,PRINT) || stripEpoch!=epoch || stripWanted!=wanted)return;
+        stripJob=null;stripError=true;updateStripControls();
+    }
     private boolean drawingPrint(){return deleting || proofed!=lab || developed==null || proofPlate==null;}
+    private static final class DevelopedProof {
+        final Darkroom.Plate plate;
+        final Darkroom.Proof proof;
+        final boolean tonalIssue;
+        DevelopedProof(Darkroom.Plate plate,Darkroom.Proof proof,boolean tonalIssue){
+            this.plate=plate;this.proof=proof;this.tonalIssue=tonalIssue;
+        }
+    }
+    private Darkroom.Plate ensurePlateForShot(ExposureStore.Shot s,Darkroom.Cancel stop) throws IOException {
+        Darkroom.Plate cached=plate;
+        if(cached!=null && s.id.equals(plateId))return cached;
+        Darkroom.Plate loaded=new Darkroom.Source(s.negative()).plate(1440,stop);
+        Darkroom.check(stop);
+        plate=loaded;plateId=s.id;
+        return loaded;
+    }
+    private DevelopedProof developProofWithFallback(ExposureStore.Shot s,Recipe r,boolean searchTones,Darkroom.Cancel stop)
+            throws IOException {
+        Darkroom.Plate p=ensurePlateForShot(s,stop);
+        if(!searchTones)return new DevelopedProof(p,p.proof(1280,r,false,stop),false);
+        try{
+            return new DevelopedProof(p,p.proof(1280,r,true,stop),false);
+        }catch(OutOfMemoryError optionalTooLarge){
+            // The optional reference must not take the ordinary print offline.
+            return new DevelopedProof(p,p.proof(1280,r,false,stop),true);
+        }
+    }
+    private void deliverProofSuccess(DevelopedProof outcome,int view,int epoch,int toneRevision,
+                                     ExposureStore.Shot s,Recipe r){
+        Darkroom.Proof made=outcome.proof;
+        if(!on(view,PRINT) || proofEpoch!=epoch || shot!=s || lab!=r){
+            made.print.recycle();
+            if(made.tone!=null)made.tone.reference.recycle();
+            return;
+        }
+        proofJob=null;pairedProofPending=false;developed=made.print;proofPlate=outcome.plate;
+        if(made.tone!=null){
+            if(tonesOpen && toneEpoch==toneRevision)tonePreview=made.tone;
+            else made.tone.reference.recycle();
+        }
+        toneError=outcome.tonalIssue;showProofImage();
+        stripSource=outcome.plate;
+        printMeta.setText(printIdentity(s)+"   /   "+outcome.plate.full.w+" × "+outcome.plate.full.h);
+        proofed=r;refreshPrint();requestTones();requestStrips();
+    }
+    private void deliverProofFailure(int view,int epoch){
+        if(!on(view,PRINT) || proofEpoch!=epoch)return;
+        proofJob=null;pairedProofPending=false;readFailed=true;
+        if(tonesOpen)toneError=true;
+        showProofImage();
+        printMessage="未能读取底片，原文件没有改动。";
+        refreshPrint();
+    }
     private void renderProof() {
         boolean keepReference=tonesOpen && referenceShown;
         cancelProof();clearTone();referenceShown=keepReference;
@@ -749,63 +850,37 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         final boolean searchTones=tonesOpen;
         pairedProofPending=searchTones;
         proofed=null;developed=null;proofPlate=null;readFailed=false;
-        // Do not show stale print or its statistics under a newly selected recipe.
         showProofImage();
-        // New paper alone uses the same four cards. Changing filter/grain invalidates the cards
-        // immediately, but this independent worker never delays the main preview or its Save gate.
         refreshPrint();requestStrips();
         proofJob=proofs.submit(()->{
             Darkroom.Cancel stop=()->proofEpoch!=epoch;
-            List<Bitmap> results=new ArrayList<>();
-            Bitmap unpostedReference=null;
+            DevelopedProof outcome=null;
             boolean posted=false;
             try {
-                Darkroom.Plate p=plate;
-                if(p==null || !s.id.equals(plateId)){
-                    p=new Darkroom.Source(s.negative()).plate(1440,stop);Darkroom.check(stop);
-                    plate=p;plateId=s.id;
-                }
-                final Darkroom.Proof made;
-                boolean tonalIssue=false;
-                if(searchTones){
-                    Darkroom.Proof candidate;
-                    try{candidate=p.proof(1280,r,true,stop);}
-                    catch(OutOfMemoryError optionalTooLarge){
-                        // The optional reference must not take the ordinary print offline.
-                        candidate=p.proof(1280,r,false,stop);tonalIssue=true;
-                    }
-                    made=candidate;
-                }else made=p.proof(1280,r,false,stop);
-                results.add(made.print);
-                if(made.tone!=null)unpostedReference=made.tone.reference;
-                Darkroom.check(stop);final Darkroom.Plate info=p;final boolean failedTone=tonalIssue;
-                main.post(()->{
-                    if(!on(view,PRINT) || proofEpoch!=epoch || shot!=s || lab!=r){
-                        for(Bitmap b:results)b.recycle();
-                        if(made.tone!=null)made.tone.reference.recycle();
-                        return;
-                    }
-                    proofJob=null;pairedProofPending=false;developed=made.print;proofPlate=info;
-                    if(made.tone!=null){
-                        if(tonesOpen && toneEpoch==toneRevision)tonePreview=made.tone;else made.tone.reference.recycle();
-                    }
-                    toneError=failedTone;showProofImage();
-                    stripSource=info;
-                    printMeta.setText(printIdentity(s)+"   /   "+info.full.w+" × "+info.full.h);
-                    proofed=r;refreshPrint();requestTones();requestStrips();
-                });posted=true;
+                outcome=developProofWithFallback(s,r,searchTones,stop);
+                Darkroom.check(stop);
+                final DevelopedProof ready=outcome;
+                main.post(()->deliverProofSuccess(ready,view,epoch,toneRevision,s,r));
+                posted=true;
             }catch(InterruptedIOException cancelled){/* Stale render. */}
-            catch(Exception|OutOfMemoryError e){main.post(()->{if(on(view,PRINT) && proofEpoch==epoch){
-                proofJob=null;pairedProofPending=false;readFailed=true;
-                if(tonesOpen){toneError=true;}
-                showProofImage();
-                printMessage="未能读取底片，原文件没有改动。";refreshPrint();
-            }});}
-            finally {if(!posted){
-                for(Bitmap b:results)b.recycle();
-                if(unpostedReference!=null)unpostedReference.recycle();
-            }}
+            catch(Exception|OutOfMemoryError e){
+                main.post(()->deliverProofFailure(view,epoch));
+            }finally {
+                if(!posted && outcome!=null){
+                    outcome.proof.print.recycle();
+                    if(outcome.proof.tone!=null)outcome.proof.tone.reference.recycle();
+                }
+            }
         });
+    }
+    private String formatPrintRecipeProvenance(){
+        if(referenceShown)return "参考视图 · 未加相纸、滤镜与颗粒";
+        if(lab==null)return "";
+        String suffix="";
+        if(recall!=null && recall.hasOriginal()){
+            suffix=recall.matchesOriginal(lab)?"（拍摄原配方）":"（已改自拍摄配方）";
+        }
+        return "配方 · "+lab.summary()+suffix;
     }
     private void refreshPrint(){
         boolean busy=exporting || deleting;
@@ -837,6 +912,8 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
         toneToggle.setSelected(tonesOpen);
         ViewCompat.setStateDescription(toneToggle,tonesOpen?"已展开":"已折叠");
         ui.enabled(toneToggle,!busy && (!readFailed || tonesOpen));
+        if(printRecipeSummary!=null)printRecipeSummary.setText(formatPrintRecipeProvenance());
+        if(toneHint!=null)toneHint.setVisibility(tonesOpen?View.GONE:View.VISIBLE);
         tonePanel.setVisibility(tonesOpen?View.VISIBLE:View.GONE);
         tonePanel.show(tonePreview==null?null:tonePreview.histogram,referenceShown,busy,toneError);
         viewPrint.setVisibility(exported!=null?View.VISIBLE:View.GONE);

@@ -23,6 +23,8 @@ struct ShutterRecall {
     private let original: Recipe?
     private var before: Recipe?
     init(original: Recipe? = nil) { self.original = original?.valid == true ? original : nil }
+    var hasOriginal: Bool { original != nil }
+    func matchesOriginal(_ current: Recipe) -> Bool { original == current }
     func action(for current: Recipe) -> Action? {
         guard let original else { return nil }
         if current != original { return Action(target: original, undo: false) }
