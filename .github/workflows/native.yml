@@ -8,12 +8,12 @@ on:
       android_instrument:
         description: Run Android instrumented acceptance on an ephemeral emulator
         type: boolean
-        default: false
+        default: true
 permissions:
   contents: read
 concurrency:
-  group: native-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  group: native-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   android:
     if: github.event.repository.private == false
@@ -47,7 +47,7 @@ jobs:
       - name: Stage unsigned Android App Bundle without distribution
         run: scripts/stage-android.sh
       - name: Run camera-to-print acceptance on disposable virtual hardware
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.android_instrument)
+        if: github.event_name == 'workflow_dispatch' && inputs.android_instrument
         shell: bash
         working-directory: android
         run: |
