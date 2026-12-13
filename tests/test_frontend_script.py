@@ -51,6 +51,23 @@ class FrontendScriptTests(unittest.TestCase):
                 f"expected reduced-motion failure, got: {problems}",
             )
 
+    def test_print_room_progressive_disclosure_and_linear_pipelines(self):
+        ios_print = (ROOT / "ios" / "Papergrade" / "PrintRoom.swift").read_text(encoding="utf-8")
+        ios_tonal = (ROOT / "ios" / "Papergrade" / "TonalProofPanel.swift").read_text(encoding="utf-8")
+        android_activity = (
+            ROOT / "android" / "app" / "src" / "main" / "java" / "studio" / "papergrade" / "camera" / "CameraActivity.java"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("enum PrintExportPipeline", ios_print)
+        self.assertIn("拍摄原配方", ios_print)
+        self.assertIn("已改自拍摄配方", ios_print)
+        self.assertIn("对比底片与印相明暗分布", ios_tonal)
+
+        self.assertIn("buildCameraRecipeRow", android_activity)
+        self.assertIn("formatPrintRecipeProvenance", android_activity)
+        self.assertIn("deliverProofSuccess", android_activity)
+        self.assertIn("对比底片灰阶与成片明暗分布", android_activity)
+
 
 if __name__ == "__main__":
     unittest.main()
