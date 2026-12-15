@@ -5,7 +5,7 @@
 
 **一台只拍黑白的本地相机**：按下快门留下底片；在同一张底片上打四张相纸试条，再挑一张存进相册。没有账号、订阅、联网显影或彩色滤镜商店。
 
-> **当前仓库是 iOS / Android 双平台开发源码，不是商店安装包。** Swift / Java 成像内核、模拟器与实体镜头分开验收。
+> **当前仓库是 iOS / Android 双平台开发源码，不是商店安装包**：没有 App Store、TestFlight 或 Android 商业签名发行版。Swift / Java 成像内核、原生工程构建、模拟器与实体镜头是分开的验收项，以 [原生验证运行记录](https://github.com/teight-spec/papergrade-camera/actions/workflows/native.yml) 与 [发布门槛](docs/RELEASE-GATES.md) 为准；没有把试验输出当作手机实拍，也没有把源码发布当作应用上架。
 
 ![Papergrade 黑白暗房流程示意](docs/assets/architecture.svg)
 
@@ -27,8 +27,6 @@
 - **许可证**：[MIT](LICENSE) 覆盖原创代码与文档；第三方框架、Gradle wrapper 与相纸曲线研究说明见 [NOTICE.md](NOTICE.md)
 
 ---
-
-**当前是双平台开发源码，不是手机安装包。** 本仓库没有 App Store、TestFlight 或 Android 商业签名发行版。独立 Swift/Java 成像内核、原生工程构建、模拟器和实体镜头是分开的验收项；以 [原生验证运行记录](https://github.com/teight-spec/papergrade-camera/actions/workflows/native.yml) 与[发布门槛](docs/RELEASE-GATES.md) 为准。没有把试验输出当作手机实拍，也没有把源码发布当作应用上架。
 
 ## 拍、选、留
 - **拍。** 打开黑白取景器选择相纸；镜头支持时可点按画面对焦、测光，也可调真实曝光补偿。快门拍的是静态照片，不是截屏。拍完仍在取景，可接着拍；左下「回看」直达最近一张已入册底片，返回仍在相机。标题区「印样」用来看一组。每张 JPEG 和其配方、颗粒种子只留在应用的私有空间。
