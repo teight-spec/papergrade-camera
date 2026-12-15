@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400" role="img" aria-label="Papergrade 纸阶黑白暗房流程示意图">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#8a9199"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="400" rx="18" fill="#f7f5ef"/>
+  <g font-family="'PingFang SC','Microsoft YaHei','Noto Sans SC',sans-serif">
+    <text x="36" y="42" font-size="14" fill="#5c6570">Papergrade · 纸阶｜黑白暗房流程（示意，非界面截图）</text>
+
+    <rect x="24" y="96" width="176" height="106" rx="12" fill="#ffffff" stroke="#d9d4c7" stroke-width="1.5"/>
+    <text x="42" y="126" font-size="16" font-weight="600" fill="#1f2328">取景与快门</text>
+    <text x="42" y="154" font-size="12.5" fill="#5c6570">黑白取景器</text>
+    <text x="42" y="176" font-size="12.5" fill="#5c6570">点击对焦 / 测光</text>
+
+    <rect x="236" y="96" width="200" height="106" rx="12" fill="#ffffff" stroke="#d9d4c7" stroke-width="1.5"/>
+    <text x="254" y="126" font-size="16" font-weight="600" fill="#1f2328">私有底片档案</text>
+    <text x="254" y="154" font-size="12.5" fill="#5c6570">每张 JPEG + 配方</text>
+    <text x="254" y="176" font-size="12.5" fill="#5c6570">颗粒种子 · 仅存本机</text>
+
+    <rect x="474" y="96" width="224" height="106" rx="12" fill="#e6f2ef" stroke="#0f766e" stroke-width="1.5"/>
+    <text x="492" y="126" font-size="16" font-weight="600" fill="#0b4f4a">接触印样</text>
+    <text x="492" y="154" font-size="12.5" fill="#0b4f4a">四种相纸并排</text>
+    <text x="492" y="176" font-size="12.5" fill="#0b4f4a">银盐 / 雾面 / 硬调 / 纤维</text>
+
+    <rect x="736" y="96" width="200" height="106" rx="12" fill="#ffffff" stroke="#d9d4c7" stroke-width="1.5"/>
+    <text x="754" y="126" font-size="16" font-weight="600" fill="#1f2328">阶调与局部</text>
+    <text x="754" y="154" font-size="12.5" fill="#5c6570">整幅 vs 局部小样</text>
+    <text x="754" y="176" font-size="12.5" fill="#5c6570">滤镜 / 颗粒对照</text>
+
+    <rect x="974" y="96" width="202" height="106" rx="12" fill="#fdf1e3" stroke="#b45309" stroke-width="1.5"/>
+    <text x="992" y="126" font-size="16" font-weight="600" fill="#7c4a12">导出到相册</text>
+    <text x="992" y="154" font-size="12.5" fill="#7c4a12">去除源元数据的新 PNG</text>
+    <text x="992" y="176" font-size="12.5" fill="#7c4a12">仅在保存时写入</text>
+
+    <line x1="200" y1="150" x2="232" y2="150" stroke="#8a9199" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <line x1="436" y1="150" x2="470" y2="150" stroke="#8a9199" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <line x1="698" y1="150" x2="732" y2="150" stroke="#8a9199" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <line x1="936" y1="150" x2="970" y2="150" stroke="#8a9199" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+    <rect x="24" y="250" width="260" height="66" rx="12" fill="#ffffff" stroke="#d9d4c7" stroke-width="1.5"/>
+    <text x="42" y="277" font-size="14" font-weight="600" fill="#1f2328">iOS · Swift</text>
+    <text x="42" y="300" font-size="12.5" fill="#5c6570">Reduce Motion · 44pt · 有界导出</text>
+
+    <rect x="308" y="250" width="260" height="66" rx="12" fill="#ffffff" stroke="#d9d4c7" stroke-width="1.5"/>
+    <text x="326" y="277" font-size="14" font-weight="600" fill="#1f2328">Android · Java</text>
+    <text x="326" y="300" font-size="12.5" fill="#5c6570">分区存储 · 分区导出 · JDK 17</text>
+
+    <rect x="592" y="250" width="260" height="66" rx="12" fill="#ffffff" stroke="#d9d4c7" stroke-width="1.5"/>
+    <text x="610" y="277" font-size="14" font-weight="600" fill="#1f2328">共享成像回归</text>
+    <text x="610" y="300" font-size="12.5" fill="#5c6570">Python 标准库 oracle · 像素断言</text>
+
+    <rect x="876" y="250" width="300" height="66" rx="12" fill="#fdf1e3" stroke="#b45309" stroke-width="1.5"/>
+    <text x="894" y="277" font-size="14" font-weight="600" fill="#7c4a12">发布边界</text>
+    <text x="894" y="300" font-size="12.5" fill="#7c4a12">当前为双端源码，不是商店安装包</text>
+
+    <text x="36" y="368" font-size="13" fill="#5c6570">不上传、无账号、无订阅；实体镜头、模拟器与真机验收分开记录；界面实拍与样张待真机补充。</text>
+  </g>
+</svg>

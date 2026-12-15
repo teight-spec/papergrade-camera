@@ -1,5 +1,32 @@
 # Papergrade · 纸阶
-一台只拍黑白的本地相机。按下快门，留下底片；在同一张底片上打四张相纸试条，再挑一张存进相册。没有账号、订阅、联网显影或彩色滤镜商店。
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-2f6f4f?style=flat-square)](LICENSE)
+[![Native verification](https://github.com/teight-spec/papergrade-camera/actions/workflows/native.yml/badge.svg)](https://github.com/teight-spec/papergrade-camera/actions/workflows/native.yml)
+
+**一台只拍黑白的本地相机**：按下快门留下底片；在同一张底片上打四张相纸试条，再挑一张存进相册。没有账号、订阅、联网显影或彩色滤镜商店。
+
+> **当前仓库是 iOS / Android 双平台开发源码，不是商店安装包。** Swift / Java 成像内核、模拟器与实体镜头分开验收。
+
+![Papergrade 黑白暗房流程示意](docs/assets/architecture.svg)
+
+*示意图：取景 → 私有底片 → 四相纸接触印样 → 阶调 / 局部 → 导出 PNG。不是界面截图；真机实拍样张待补。*
+
+## 30 秒入口
+
+- **看它怎么工作**：上方流程图 + [成像管线](docs/IMAGE-PIPELINE.md) · [阶调校样](docs/NEW-TONAL-PROOF.md) · [产品取舍](docs/DESIGN.md)
+- **成像回归**（Python 3 标准库，无付费依赖）：
+
+  ```sh
+  python3 scripts/audit-source.py
+  python3 scripts/generate-film.py --check
+  python3 scripts/check_frontend.py
+  python3 -m unittest discover -s tests -v
+  ```
+
+- **真机 / 模拟器构建**：见下方「开发者运行」（iOS 需 Xcode 26+；Android 需 JDK 17、SDK 36）
+- **许可证**：[MIT](LICENSE) 覆盖原创代码与文档；第三方框架、Gradle wrapper 与相纸曲线研究说明见 [NOTICE.md](NOTICE.md)
+
+---
 
 **当前是双平台开发源码，不是手机安装包。** 本仓库没有 App Store、TestFlight 或 Android 商业签名发行版。独立 Swift/Java 成像内核、原生工程构建、模拟器和实体镜头是分开的验收项；以 [原生验证运行记录](https://github.com/teight-spec/papergrade-camera/actions/workflows/native.yml) 与[发布门槛](docs/RELEASE-GATES.md) 为准。没有把试验输出当作手机实拍，也没有把源码发布当作应用上架。
 
@@ -25,3 +52,7 @@ bash ios/check.sh                       # macOS：工程校验、归档测试与
 ```
 
 [产品取舍](docs/DESIGN.md) · [从取景到选片的旅程评审](docs/JOURNEY-REVIEW.md) · [官方接口、竞品和开源代码研究](docs/RESEARCH.md) · [成像管线](docs/IMAGE-PIPELINE.md) · [阶调校样](docs/NEW-TONAL-PROOF.md) · [试条位置](docs/PROOF-REGION.md) · [光学工作台](docs/OPTICAL-BENCH.md) · [已验证与尚未验证](docs/VERIFICATION.md) · [发布验收](docs/RELEASE-GATES.md) · [来源与第三方说明](NOTICE.md)
+
+## License
+
+Original code and documentation: [MIT](LICENSE) © 2026 teight-spec. Third-party frameworks, the Gradle wrapper, and research notes remain under their own terms; see [NOTICE.md](NOTICE.md).
