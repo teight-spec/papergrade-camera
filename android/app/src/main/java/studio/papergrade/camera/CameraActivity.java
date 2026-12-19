@@ -933,7 +933,7 @@ public final class CameraActivity extends ComponentActivity implements CameraRig
                         printMessage=percent>=100?"正在等待相册确认…":"正在印放  "+percent+"%";refreshPrint();
                     }
                 }));
-                note="已保存到「图片 / Papergrade」，底片没有改变。";
+                note="印相已保存到「图片 / Papergrade」。底片和配方仍只在纸阶内，不会随印相备份。";
             }catch(InterruptedIOException cancelled){note="已取消保存，底片没有改变。";}
             catch(Exception|OutOfMemoryError failed){note="成片未保存。请检查可用空间及相册存储后，再点「保存成片」。";}
             final Uri uri=result;final String text=note;

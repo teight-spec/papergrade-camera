@@ -43,7 +43,7 @@ private enum PrintExportPipeline {
         try await PhotosWriter.commit(file: url, number: negative.number)
         let notice = StudioNotice(
             title: "黑白印相已保存到「照片」",
-            detail: "已添加一张无定位信息的 PNG。纸阶里的彩色底片仍然保留。"
+            detail: "已添加一张无定位信息的 PNG。底片和配方仍只在纸阶内，不会随印相备份。"
         )
         return ExportOutcome(updatedNegative: remembered, notice: notice)
     }
